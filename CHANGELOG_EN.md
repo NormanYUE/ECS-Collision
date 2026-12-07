@@ -4,6 +4,16 @@ All notable changes to Ember Collision.
 
 [中文](CHANGELOG.md)
 
+## [1.0.18] — Depends on Ember 1.16.0 and Core 2.1.9
+
+### Changed
+
+- `com.ember.ecs` raised from 1.13.2 to 1.16.0 and `com.ember.core` from 2.1.8 to 2.1.9. **No source
+  changes in this package**: framework 1.14.0–1.16.0 and Core 2.1.9 add capabilities and align versions
+  without changing public APIs. The bump only keeps the exact versions on the dependency chain aligned —
+  UPM resolves exact versions, so a downstream package asking for 1.16.0 / 2.1.9 must not find this one
+  still on 1.13.2 / 2.1.8.
+
 ## [1.0.17] — Package layout: development files hidden from Unity
 
 ### Changed
