@@ -4,6 +4,15 @@ All notable changes to Ember Collision.
 
 [English](CHANGELOG_EN.md)
 
+## [1.0.18] — 依赖提升至 Ember 1.16.0、Core 2.1.9
+
+### Changed
+
+- 依赖 `com.ember.ecs` 由 1.13.2 提升至 1.16.0，`com.ember.core` 由 2.1.8 提升至 2.1.9。
+  **本包源码未变**：框架 1.14.0–1.16.0 与 Core 2.1.9 都是新增能力与版本对齐，公共 API 不变。
+  提升版本只为让依赖链上的精确版本一致 —— UPM 按精确版本解析，下游包要求 1.16.0 / 2.1.9 时
+  本包不能还停在 1.13.2 / 2.1.8。
+
 ## [1.0.17] — 包布局：开发文件移出 Unity 可见范围
 
 ### Changed
