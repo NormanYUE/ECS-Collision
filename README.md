@@ -26,7 +26,7 @@ URL 后可以接 `#<tag 或分支名>` 钉版本：接 `#main` 跟生产分支�
 
 ## 拉取依赖包
 
-Collision 1.0.19 依赖 `com.ember.ecs` 1.16.1、`com.ember.core` 2.1.10。
+Collision 1.0.20 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.11。
 
 本包依赖两个 Ember 包与三个 Unity 注册表包：
 

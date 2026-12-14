@@ -4,6 +4,10 @@ All notable changes to Ember Collision.
 
 [中文](CHANGELOG.md)
 
+## [1.0.20] — Framework dependencies
+
+- Update dependencies to `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11. No changes to Collision runtime code.
+
 ## [1.0.19] — Framework dependencies
 
 ### Changed
