@@ -30,6 +30,8 @@ branch.
 
 ## Getting the dependencies
 
+Collision 1.0.19 depends on `com.ember.ecs` 1.16.1, `com.ember.core` 2.1.10.
+
 This package depends on two Ember packages and three Unity registry packages:
 
 | Dependency | Source | Declare explicitly? |

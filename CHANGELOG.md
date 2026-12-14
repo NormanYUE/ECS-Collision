@@ -4,6 +4,12 @@ All notable changes to Ember Collision.
 
 [English](CHANGELOG_EN.md)
 
+## [1.0.19] — 更新框架依赖
+
+### Changed
+
+- 依赖更新为 `com.ember.ecs` 1.16.1、`com.ember.core` 2.1.10，接入 Ember 1.16.1 的实体和组件增删改查优化。
+
 ## [1.0.18] — 依赖提升至 Ember 1.16.0、Core 2.1.9
 
 ### Changed

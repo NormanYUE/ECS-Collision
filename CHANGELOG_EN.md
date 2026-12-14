@@ -4,6 +4,12 @@ All notable changes to Ember Collision.
 
 [中文](CHANGELOG.md)
 
+## [1.0.19] — Framework dependencies
+
+### Changed
+
+- Use `com.ember.ecs` 1.16.1, `com.ember.core` 2.1.10 for the entity and component CRUD improvements in Ember 1.16.1.
+
 ## [1.0.18] — Depends on Ember 1.16.0 and Core 2.1.9
 
 ### Changed
