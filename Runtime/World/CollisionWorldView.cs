@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using Ember.Core;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 
@@ -715,6 +716,109 @@ namespace Ember.Collision
             NativePointer<ContactEvent>(State.ContactEvents, State.ContactEventCapacity);
 
         /// <summary>
+        /// 批量空间查询：按每个请求独立遍历当前帧 LBVH，结果写入 <paramref name="hits"/> 的固定切片
+        /// （请求 i 的切片起始 = i * maxHitsPerQuery，容量 = maxHitsPerQuery）。
+        ///
+        /// 语义与约束：
+        /// <list type="bullet">
+        ///   <item><paramref name="queries"/> / <paramref name="hits"/> / <paramref name="results"/> 必须已创建，
+        ///   Results 长度等于 Queries 长度，Hits 长度至少为 <c>(long)Queries.Length * maxHitsPerQuery</c>
+        ///   （乘法用 long 校验；不满足抛 <see cref="ArgumentException"/>，maxHitsPerQuery &lt; 0 抛
+        ///   <see cref="ArgumentOutOfRangeException"/>）。</item>
+        ///   <item>Queries 为空集合时直接返回 true（不调度、不写结果）。</item>
+        ///   <item>当帧宽相尚未发布（<see cref="IsQueryReady"/> 为 false）时返回 false：全部 Results 置
+        ///   <see cref="CollisionBatchQueryStatus.QueryNotReady"/>、Count 0，Hits 不写。</item>
+        ///   <item>请求参数非法时该请求 Status = <see cref="CollisionBatchQueryStatus.InvalidParameter"/>、Count 0，
+        ///   不影响同批其他请求。</item>
+        ///   <item>非 Ok 请求的 Count 必为 0；截断时 Truncated = true 且只保留前 Capacity 条
+        ///   （Nearest / Raycast / ShapeRange 保留最优先的 Capacity 条并按规则排序；
+        ///   OverlapAabb 保留遍历中前 Capacity 条、不排序）。</item>
+        ///   <item>maxHitsPerQuery == 0 时不做遍历：Status = Ok、Count = 0、Truncated = false。</item>
+        ///   <item>所有维度读取与旧 <see cref="OverlapAabb"/> 一致（只读当前帧快照，不保留跨帧引用）；
+        ///   方法在主线程调度一次批量 Job 并立即 Complete 后返回，不产生托管分配。</item>
+        /// </list>
+        /// </summary>
+        public unsafe bool TryQueryBatch(
+            NativeArray<CollisionBatchQuery> queries,
+            int maxHitsPerQuery,
+            NativeArray<CollisionBatchHit> hits,
+            NativeArray<CollisionBatchResult> results)
+        {
+            CollisionBatchQueryMath.ValidateBatchArguments(queries, maxHitsPerQuery, hits, results);
+            if (queries.Length == 0)
+                return true;
+
+            CollisionWorld state = State;
+            if (state.QueryReady == 0)
+            {
+                CollisionBatchQueryMath.FillNotReady(results, maxHitsPerQuery);
+                return false;
+            }
+
+            int bodyCount = state.BodyCount;
+            long nodes = 0L;
+            long order = 0L;
+            long entities = 0L;
+            long bounds = 0L;
+            long poses = 0L;
+            long colliders = 0L;
+            long filters = 0L;
+            long flags = 0L;
+            long vertices = 0L;
+            int vertexPoolLength = state.VertexPoolCount;
+
+            if (bodyCount > 0)
+            {
+                nodes = NativePointer<BvhNode>(state.BvhNodes, state.NodeCapacity);
+                order = NativePointer<int>(
+                    state.SortResultInScratch != 0 ? state.BodyOrderScratch : state.BodyOrder,
+                    bodyCount);
+                entities = NativePointer<Entity>(state.BodyEntities, bodyCount);
+                bounds = NativePointer<Aabb>(state.BodyBounds, bodyCount);
+                poses = NativePointer<BodyPose>(state.BodyPoses, bodyCount);
+                colliders = NativePointer<Collider>(state.BodyColliders, bodyCount);
+                filters = NativePointer<CollisionFilter>(state.BodyFilters, bodyCount);
+                flags = NativePointer<byte>(state.BodyFlags, bodyCount);
+                if (vertexPoolLength > 0)
+                    vertices = NativePointer<float3>(state.Vertices, vertexPoolLength);
+
+                if (nodes == 0L || order == 0L || entities == 0L || bounds == 0L ||
+                    poses == 0L || colliders == 0L || filters == 0L || flags == 0L)
+                {
+                    // 不应发生：QueryReady 表示宽相缓冲已发布完整。保守按未就绪返回，不写部分结果。
+                    CollisionBatchQueryMath.FillNotReady(results, maxHitsPerQuery);
+                    return false;
+                }
+            }
+            else if (vertexPoolLength > 0)
+            {
+                vertices = NativePointer<float3>(state.Vertices, vertexPoolLength);
+            }
+
+            var job = new CollisionBatchQueryJob
+            {
+                Queries = queries,
+                Hits = hits,
+                Results = results,
+                MaxHitsPerQuery = maxHitsPerQuery,
+                NodesPtr = nodes,
+                OrderPtr = order,
+                EntitiesPtr = entities,
+                BoundsPtr = bounds,
+                PosesPtr = poses,
+                CollidersPtr = colliders,
+                FiltersPtr = filters,
+                FlagsPtr = flags,
+                VerticesPtr = vertices,
+                BodyCount = bodyCount,
+                LeafCapacity = state.LeafCapacity,
+                VertexPoolLength = vertexPoolLength,
+            };
+            job.Schedule(queries.Length, 1).Complete();
+            return true;
+        }
+
+        /// <summary>
         /// 当前帧 LBVH 的 AABB overlap 查询。结果追加到调用方容器；返回 false 不保留部分结果。
         /// 这是 broad query，命中不等同于精确 shape overlap。
         /// 只能在主线程、宽相完整发布后调用；不支持并发查询。
@@ -855,14 +959,8 @@ namespace Ember.Collision
             int bodyCount,
             uint belongsToMask,
             CollisionFilter* filters,
-            byte* flags)
-        {
-            byte participation = (byte)(CollisionBody.EnabledBit | CollisionBody.ActiveBit);
-            return body >= 0
-                && body < bodyCount
-                && (filters[body].BelongsTo & belongsToMask) != 0
-                && (flags[body] & participation) == participation;
-        }
+            byte* flags) =>
+            CollisionBatchQueryMath.IsQueryable(body, bodyCount, belongsToMask, filters, flags);
 
         /// <summary>
         /// 向凸形状顶点池追加顶点，返回起始下标。
