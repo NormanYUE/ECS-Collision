@@ -88,18 +88,41 @@ namespace Ember.Collision
 
         /// <summary>
         /// 窄相前的成对过滤：双方均启用且活动、层掩码双向允许，且可选地跳过静态-静态。
+        /// 兼容旧语义（参与过滤恒开）；内部转发到 <see cref="IsCandidateEligible"/>。
         /// </summary>
         public static bool IsPairEligible(
             in CollisionFilter a,
             byte flagsA,
             in CollisionFilter b,
             byte flagsB,
+            bool skipStaticPairs) =>
+            IsCandidateEligible(a, flagsA, b, flagsB, skipInactivePairs: true, skipStaticPairs);
+
+        /// <summary>
+        /// 成对过滤的<b>单一判定源</b>：宽相 BVH 叶分支与窄相计数 / 收集趟共用本方法，
+        /// 保证「提前过滤」与「窄相再判定」永不出现两份不一致的语义。
+        ///
+        /// - <paramref name="skipInactivePairs"/>：为 true 时要求双方都具备
+        ///   Enabled | Active 位（关闭时不做参与位检查，与宽相传 0 参与位的旧行为一致）；
+        /// - <paramref name="skipStaticPairs"/>：为 true 时双方均为静态体则拒绝；
+        /// - 层掩码双向检查恒做（与历史行为一致）：
+        ///   <c>(a.CollidesWith &amp; b.BelongsTo) != 0 &amp;&amp; (b.CollidesWith &amp; a.BelongsTo) != 0</c>。
+        /// </summary>
+        internal static bool IsCandidateEligible(
+            in CollisionFilter a,
+            byte flagsA,
+            in CollisionFilter b,
+            byte flagsB,
+            bool skipInactivePairs,
             bool skipStaticPairs)
         {
-            byte participationBits = (byte)(CollisionBody.EnabledBit | CollisionBody.ActiveBit);
-            if ((flagsA & participationBits) != participationBits
-                || (flagsB & participationBits) != participationBits)
-                return false;
+            if (skipInactivePairs)
+            {
+                byte participationBits = (byte)(CollisionBody.EnabledBit | CollisionBody.ActiveBit);
+                if ((flagsA & participationBits) != participationBits
+                    || (flagsB & participationBits) != participationBits)
+                    return false;
+            }
             if (skipStaticPairs
                 && (flagsA & CollisionBody.StaticBit) != 0
                 && (flagsB & CollisionBody.StaticBit) != 0)

@@ -34,6 +34,9 @@ namespace Ember.Collision
         /// <summary>稠密 body 标志位（含 Enabled / Active 位）；配合 <see cref="SkipInactive"/> 过滤未参与体。</summary>
         [NativeDisableUnsafePtrRestriction] public long BodyFlagsPtr;
 
+        /// <summary>稠密 body 层掩码（CollisionFilter）；为空（0）时退化为仅参与位过滤。</summary>
+        [NativeDisableUnsafePtrRestriction] public long BodyFiltersPtr;
+
         [NativeSetThreadIndex] public int ThreadIndex;
 
         public int Root;
@@ -43,6 +46,10 @@ namespace Ember.Collision
 
         /// <summary>参与位（Enabled | Active）。传 0 即不过滤未参与体。</summary>
         public byte ParticipationBits;
+
+        /// <summary>与窄相同源的成对过滤开关（判定收敛在 NarrowphaseMath.IsCandidateEligible）。</summary>
+        public bool SkipStaticPairs;
+        public bool SkipInactivePairs;
 
         public unsafe void Execute(int leafIndex)
         {
@@ -75,13 +82,16 @@ namespace Ember.Collision
                 int body = SortedOrder[leafIndex];
                 Aabb bounds = BodyBounds[body];
 
+                // 过滤判定与计数趟完全同源（同一函数、同一参数），
+                // 保证「计数 = 写入」且候选集合与窄相 IsPairEligible 一致。
                 var result = BvhBuilder.CollectPairsInto(
                     (BvhNode*)Nodes, Root, leafIndex, &bounds,
                     stack, StackDepth,
                     (int*)SortedOrder,
                     (CandidatePair*)Pairs,
                     offset, limit,
-                    BodyFlags, ParticipationBits);
+                    BodyFlags, ParticipationBits,
+                    (CollisionFilter*)BodyFiltersPtr, SkipStaticPairs, SkipInactivePairs);
 
                 // 遍历栈溢出只可能出现在计数趟（同一套遍历、同一栈深），
                 // 且已由 PairCountNormalizeJob 汇总为 DiagPairStackOverflow；这里不再写哨兵。

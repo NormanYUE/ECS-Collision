@@ -98,6 +98,10 @@ namespace Ember.Collision
                 ? world.GetComponent<CollisionConfig>(configOwner)
                 : CollisionConfig.Default;
 
+            // 有效上限只解析一次：预测容量夹断与预算判定共用同一个值，
+            // 避免两处各自解析产生口径漂移。
+            int effectiveCap = PairBudgetMath.ResolveMaxCandidatePairs(config.MaxCandidatePairs);
+
             ReadOnlyChunkList chunks = world.CompileQuery(m_ColliderQuery).GetChunks();
 
             m_View.EnsureChunkCapacity(chunks.Count);
@@ -111,6 +115,10 @@ namespace Ember.Collision
                 m_View.SetFrameResults(0, 0, 0);
                 return;
             }
+
+            // 预算可能在帧间被调低：上帧预测必须先夹回有效上限再交给 EnsureCapacity，
+            // 防止旧预测把物理容量撑到新预算之外（物理容量只允许经补跑路径超过上限）。
+            if (m_PredictedPairs > effectiveCap) m_PredictedPairs = effectiveCap;
 
             // 按上帧 pair 数预测容量：预测够用时整条链只需**一次**主线程停等。
             m_View.EnsureCapacity(bodyCount, chunks.Count, m_PredictedPairs, InitialContactCapacity);
@@ -133,6 +141,25 @@ namespace Ember.Collision
             int pairCount = !countOverflow && pairScanBlocks != null ? pairScanBlocks[scanBlocks] : 0;
             if (pairCount < 0) pairCount = 0;
 
+            // ---------- MaxCandidatePairs 有效上限（在补跑 / 扩容之前判定）----------
+            // 超预算时保护性拒绝本帧接触发布：
+            // - 不发布候选 / 接触（SetFrameResults(0,0,0)），窄相与事件系统见 PublishRejected 整帧跳过；
+            // - 不写 CollisionState → 不制造 Exit；上一帧事件历史原样保留（不 Merge / 不 Commit）；
+            // - BVH 已建好、QueryReady 照常置位 → 本帧空间查询仍可用；
+            // - DiagPairCapacityTruncated + OverflowCount 暴露异常；下一帧 ResetFrameCounters 清零即恢复。
+            if (PairBudgetMath.ExceedsBudget(pairCount, effectiveCap))
+            {
+                var budgetFlags = (int*)m_View.DiagnosticFlagPtr;
+                if (budgetFlags != null)
+                    budgetFlags[CollisionWorld.DiagPairCapacityTruncated] = 1;
+                m_View.SetPublishRejected();
+                LastPairCount = 0;
+                m_View.SetFrameResults(0, 0, 0);
+                m_View.AccumulateDiagnostics();
+                WarnOnDiagnostics();
+                return;
+            }
+
             // 预测容量不足时补跑一次：按精确总数扩容后重跑收集。
             //
             // 完整性判据就是「精确总数 <= 容量」：前缀和每一项就是该叶要写的数量，
@@ -145,7 +172,9 @@ namespace Ember.Collision
             }
 
             m_View.EnsurePairDependentCapacity(pairCount, InitialContactCapacity);
-            m_PredictedPairs = math.max(MinPredictedPairs, pairCount * 2);
+            // 预测夹在有效上限内（防 pairCount*2 溢出与无谓的容量膨胀）；
+            // 物理容量仍可被补跑扩容超过上限——容量不是发布依据。
+            m_PredictedPairs = PairBudgetMath.PredictPairCapacity(pairCount, effectiveCap, MinPredictedPairs);
             LastPairCount = pairCount;
             m_View.SetFrameResults(pairCount, 0, 0);
             m_View.AccumulateDiagnostics();
@@ -243,9 +272,14 @@ namespace Ember.Collision
                 TraversalStackPtr = m_View.TraversalStackPtr,
                 PairCountsPtr = m_View.PairCountPtr,
                 BodyFlagsPtr = m_View.BodyFlagPtr,
+                // 成对过滤（层掩码 / 静态-静态 / 参与位）与窄相同源：
+                // 判定收敛在 NarrowphaseMath.IsCandidateEligible，计数与收集共用同一份条件。
+                BodyFiltersPtr = m_View.BodyFilterPtr,
                 Root = BvhBuilder.RootIndex(leafCapacity),
                 BodyCount = bodyCount,
                 StackDepth = CollisionWorldView.TraversalStackDepth,
+                SkipStaticPairs = config.SkipStaticPairs,
+                SkipInactivePairs = config.SkipInactivePairs,
                 // 参与位 = Enabled | Active（与窄相 IsPairEligible 同源）；
                 // 关闭该策略时传 0，即不做任何过滤。
                 ParticipationBits = config.SkipInactivePairs
@@ -396,10 +430,15 @@ namespace Ember.Collision
                 TraversalStackPtr = m_View.TraversalStackPtr,
                 PairsPtr = m_View.CandidatePairPtr,
                 BodyFlagsPtr = m_View.BodyFlagPtr,
+                // 与计数趟同一份过滤条件（NarrowphaseMath.IsCandidateEligible），
+                // 保证「计数 = 写入」且候选集合与窄相一致。
+                BodyFiltersPtr = m_View.BodyFilterPtr,
                 Root = BvhBuilder.RootIndex(leafCapacity),
                 BodyCount = bodyCount,
                 StackDepth = CollisionWorldView.TraversalStackDepth,
                 PairCapacity = m_View.PairCapacity,
+                SkipStaticPairs = config.SkipStaticPairs,
+                SkipInactivePairs = config.SkipInactivePairs,
                 // 参与位 = Enabled | Active（与窄相 IsPairEligible 同源）；
                 // 关闭该策略时传 0，即不做任何过滤。
                 ParticipationBits = config.SkipInactivePairs
@@ -415,7 +454,9 @@ namespace Ember.Collision
         /// </summary>
         private unsafe void WarnOnDiagnostics()
         {
-            var diagnostics = (int*)m_View.DiagnosticPtr;
+            // 读 Job 实际写入的 DiagnosticFlags（旧版读 Diagnostics buffer——没有任何写入者，
+            // 导致下面两条 LogError 永不触发；随本次预算落实一并修正）。
+            var diagnostics = (int*)m_View.DiagnosticFlagPtr;
             if (diagnostics == null) return;
 
             if (diagnostics[CollisionWorld.DiagPairStackOverflow] != 0)
@@ -428,7 +469,11 @@ namespace Ember.Collision
             if (diagnostics[CollisionWorld.DiagPairCapacityTruncated] != 0)
             {
                 Debug.LogError(
-                    "[Ember.Collision] 候选 pair 在扩容补跑后仍不完整：应由容量之外的原因引起，请上报此情形。");
+                    "[Ember.Collision] 候选 pair 数超出 CollisionConfig.MaxCandidatePairs 有效上限：" +
+                    "本帧接触发布已被保护性拒绝（空间查询仍可用；碰撞状态与接触事件历史保持不变，未制造 Exit）。" +
+                    $"有效上限已收敛到结构上限 PairBudgetMath.MaxRepresentablePairs（{PairBudgetMath.MaxRepresentablePairs}），" +
+                    "这是 BufferStore 单类型总元素上限决定的结构保护，继续调大 MaxCandidatePairs 不会改变拒绝结果；" +
+                    "请降低场景密度或分帧处理；下一正常帧自动恢复。");
             }
         }
     }

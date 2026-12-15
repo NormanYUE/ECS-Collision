@@ -22,7 +22,17 @@ namespace Ember.Collision
         /// <summary>BVH 叶节点目标容量（每个叶最多聚合的碰撞体数）。</summary>
         public int LeafCapacity;
 
-        /// <summary>单帧候选 pair 容量上限（超出时截断并计数告警）。</summary>
+        /// <summary>
+        /// 单帧候选 pair 有效上限（<see cref="Ember.Collision.PairBudgetMath.ResolveMaxCandidatePairs"/> 解析）。
+        /// 未赋值或 &lt;= 0 时回退 <see cref="Default.MaxCandidatePairs"/>（兼容旧版 config）。
+        /// 正数配置会被收敛到结构上限 <see cref="Ember.Collision.PairBudgetMath.MaxRepresentablePairs"/>
+        /// （1&lt;&lt;28，由 BufferStore 单类型总元素上限决定）：超过该值的配置与等于它等价，
+        /// 属结构保护而非物理内存承诺，默认值不受影响。
+        /// 精确 pair 数超出上限时<b>保护性拒绝</b>本帧接触发布：不发布候选 / 流形、
+        /// 不写 CollisionState（不制造 Exit）、保留上一帧事件历史，空间查询仍可用；
+        /// 诊断槽 DiagPairCapacityTruncated 置位并告警，下一正常帧自动恢复。
+        /// 注意与物理容量的区别：buffer 容量（补跑扩容）可以超过本值，但发布数永不。
+        /// </summary>
         public int MaxCandidatePairs;
 
         /// <summary>单帧接触流形容量上限（超出时截断并计数告警）。</summary>

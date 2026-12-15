@@ -32,6 +32,15 @@ namespace Ember.Collision
         /// <summary>BVH 逐层并行合并的宽度下限（低于此宽度的层交给串行收尾）。</summary>
         public const int BvhParallelWidthThreshold = 64;
 
+        /// <summary>
+        /// witness 缓存的元素数硬上限（独立于 pair 容量）。
+        /// 每元素 = Normal(float3) + ContactPoint(float3 + float) = 28 字节，
+        /// 16384 个 ≈ 448 KB，加上同尺寸 byte 有效位图共 ~464 KB——有界、与 pair 数无关。
+        /// 超出上限的 pair（或 Count != 1 的流形）由收集趟走原重算回退，不丢数据。
+        /// 实现细节（witness 缓存是窄相内部机制），不进入公开 API。
+        /// </summary>
+        internal const int PairWitnessHardCap = 16384;
+
         private readonly World m_World;
         private readonly Entity m_Owner;
 
@@ -193,6 +202,8 @@ namespace Ember.Collision
             state.ContactCounts = m_World.CreateSizedBuffer<int>(16);
             state.ContactOffsets = m_World.CreateSizedBuffer<int>(17);
             state.Contacts = m_World.CreateSizedBuffer<ContactManifold>(16);
+            state.PairWitnessManifolds = m_World.CreateSizedBuffer<ContactManifoldWitness>(16);
+            state.PairWitnessValid = m_World.CreateSizedBuffer<byte>(16);
             state.PreviousContactPairs = m_World.CreateSizedBuffer<ContactPairRecord>(16);
             state.CurrentContactPairs = m_World.CreateSizedBuffer<ContactPairRecord>(16);
             state.ContactPairScratch = m_World.CreateSizedBuffer<ContactPairRecord>(16);
@@ -250,6 +261,11 @@ namespace Ember.Collision
             int grownPairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
             Grow<int>(ref state.ContactCounts, grownPairCapacity);
             Grow<int>(ref state.ContactOffsets, grownPairCapacity + 1);
+            // witness 缓存跟着 pair 容量走，但绝不越过 PairWitnessHardCap（独立硬上限）。
+            Grow<ContactManifoldWitness>(ref state.PairWitnessManifolds,
+                math.min(grownPairCapacity, PairWitnessHardCap));
+            Grow<byte>(ref state.PairWitnessValid,
+                math.min(grownPairCapacity, PairWitnessHardCap));
             Grow<ContactManifold>(ref state.Contacts, contactCapacity);
             Grow<ContactPairRecord>(ref state.PreviousContactPairs, contactCapacity);
             Grow<ContactPairRecord>(ref state.CurrentContactPairs, contactCapacity);
@@ -267,15 +283,22 @@ namespace Ember.Collision
             state.NodeCapacity = m_World.GetBufferLength<BvhNode>(state.BvhNodes);
             state.ThreadCapacity = threadCapacity;
             state.PairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
+            state.PairWitnessCapacity = m_World.GetBufferLength<ContactManifoldWitness>(state.PairWitnessManifolds);
             state.ContactCapacity = m_World.GetBufferLength<ContactManifold>(state.Contacts);
             state.ContactPairCapacity = m_World.GetBufferLength<ContactPairRecord>(state.CurrentContactPairs);
             state.ContactEventCapacity = m_World.GetBufferLength<ContactEvent>(state.ContactEvents);
         }
 
-        /// <summary>向上取整到 2 的幂（0 → 1）。</summary>
+        /// <summary>
+        /// 向上取整到 2 的幂（0 → 1）。超过结构上限 <c>1&lt;&lt;30</c>（BufferStore.MaxCapacity）
+        /// 时抛 <see cref="ArgumentOutOfRangeException"/>：继续倍增会溢出回绕成死循环，这里改为清晰失败。
+        /// </summary>
         public static int NextPowerOfTwo(int value)
         {
             if (value <= 1) return 1;
+            if (value > (1 << 30))
+                throw new ArgumentOutOfRangeException(nameof(value), value,
+                    "候选/接触容量超过结构上限 1<<30（BufferStore.MaxCapacity），拒绝 2 幂取整以防倍增死循环。");
             int result = 1;
             while (result < value) result <<= 1;
             return result;
@@ -287,8 +310,9 @@ namespace Ember.Collision
             int current = m_World.GetBufferLength<T>(handle);
             if (current >= length) return;
 
-            int target = 4;
-            while (target < length) target <<= 1;
+            // 与 NextPowerOfTwo 同一取整口径，最小 4；正常路径行为不变。
+            int target = NextPowerOfTwo(length);
+            if (target < 4) target = 4;
 
             m_World.ResizeBuffer<T>(handle, target);
         }
@@ -306,10 +330,15 @@ namespace Ember.Collision
             int grownPairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
             Grow<int>(ref state.ContactCounts, grownPairCapacity);
             Grow<int>(ref state.ContactOffsets, grownPairCapacity + 1);
+            Grow<ContactManifoldWitness>(ref state.PairWitnessManifolds,
+                math.min(grownPairCapacity, PairWitnessHardCap));
+            Grow<byte>(ref state.PairWitnessValid,
+                math.min(grownPairCapacity, PairWitnessHardCap));
             Grow<int>(ref state.ContactScanBlocks, BlockScan.BlockCount(math.max(1, pairCount), ScanBlockSize) + 1);
             Grow<ContactManifold>(ref state.Contacts, math.max(16, contactCapacityHint));
 
             state.PairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
+            state.PairWitnessCapacity = m_World.GetBufferLength<ContactManifoldWitness>(state.PairWitnessManifolds);
             state.ContactCapacity = m_World.GetBufferLength<ContactManifold>(state.Contacts);
         }
 
@@ -428,14 +457,23 @@ namespace Ember.Collision
             return baseIndex;
         }
 
-        /// <summary>重置当帧计数器（每帧串行准备阶段调用）。</summary>
+        /// <summary>
+        /// 重置当帧计数器（每帧串行准备阶段调用）。
+        /// DetectedContactCount / ContactEventCount 一并清零：保护性拒绝帧不会重跑窄相与
+        /// 事件系统，若残留上帧值，TryGetContacts / TryGetContactEvents 会重播上一帧数据。
+        /// PreviousContactPairCount <b>刻意不清</b>：它是事件归并的历史基准，清掉会让
+        /// 下一正常帧把全部既有接触误报为 Enter。
+        /// </summary>
         public void ResetFrameCounters()
         {
             ref var state = ref MutableState;
             state.CandidatePairCount = 0;
             state.ContactCount = 0;
+            state.DetectedContactCount = 0;
+            state.ContactEventCount = 0;
             state.InternalNodeCount = 0;
             state.QueryReady = 0;
+            state.PublishRejected = 0;
             state.OverflowCount = 0;
 
             var diagnostics = m_World.GetBuffer<int>(state.Diagnostics);
@@ -585,6 +623,12 @@ namespace Ember.Collision
         /// <summary>候选 pair buffer 容量（= <c>CandidatePairPtr</c> 可取的元素数）。</summary>
         public readonly int PairCapacity => State.PairCapacity;
 
+        /// <summary>
+        /// witness 缓存元素数（= min(PairCapacity, <see cref="PairWitnessHardCap"/>)）。
+        /// 窄相 witness 是内部实现细节，不进入公开 API。
+        /// </summary>
+        internal readonly int PairWitnessCapacity => State.PairWitnessCapacity;
+
         /// <summary>接触流形 buffer 容量（= <c>ContactPtr</c> 可取的元素数）。</summary>
         public readonly int ContactCapacity => State.ContactCapacity;
 
@@ -602,6 +646,19 @@ namespace Ember.Collision
 
         /// <summary>当前帧宽相是否已完整发布。</summary>
         public readonly bool IsQueryReady => State.QueryReady != 0;
+
+        /// <summary>
+        /// 本帧接触发布是否已被保护性拒绝（候选 pair 超出 MaxCandidatePairs 有效上限）。
+        /// 拒绝帧：窄相 / 事件系统必须整帧跳过，不写状态、不提交事件、不发布流形。
+        /// </summary>
+        public readonly bool IsPublishRejected => State.PublishRejected != 0;
+
+        /// <summary>标记本帧接触发布被保护性拒绝（宽相在预算检查失败时调用）。</summary>
+        internal void SetPublishRejected()
+        {
+            ref var state = ref MutableState;
+            state.PublishRejected = 1;
+        }
 
         /// <summary>并行遍历栈。</summary>
         internal readonly long TraversalStackPtr =>
@@ -628,6 +685,18 @@ namespace Ember.Collision
         /// <summary>接触前缀和（长度 = pairCount + 1）。</summary>
         internal readonly long ContactOffsetPtr =>
             NativePointer<int>(State.ContactOffsets, math.max(1, State.PairCapacity + 1));
+
+        /// <summary>
+        /// witness 缓存（长度 = <see cref="PairWitnessCapacity"/>，槽位 = pairIndex）。
+        /// 仅计数趟写过的槽（<see cref="PairWitnessValidPtr"/> 同下标为 1）内容有效。
+        /// </summary>
+        internal readonly long PairWitnessPtr =>
+            NativePointer<ContactManifoldWitness>(State.PairWitnessManifolds,
+                math.max(1, State.PairWitnessCapacity));
+
+        /// <summary>witness 有效位图（长度 = <see cref="PairWitnessCapacity"/>，byte 0/1）。</summary>
+        internal readonly long PairWitnessValidPtr =>
+            NativePointer<byte>(State.PairWitnessValid, math.max(1, State.PairWitnessCapacity));
 
         /// <summary>接触流形数组。</summary>
         public readonly long ContactPtr =>

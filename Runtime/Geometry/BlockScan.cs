@@ -8,6 +8,14 @@ namespace Ember.Collision
     /// 输出顺序完全确定」的全部依据。
     ///
     /// 三步：块内独占前缀(P) → 块前缀(S) → 叠加块基址(P)。
+    ///
+    /// 溢出防护：三步的累加一律走 <see cref="SaturatingAdd"/>（饱和到 int.MaxValue）。
+    /// 源值均非负（pair 计数经 PairCountNormalizeJob 归零负值、流形计数只写 0/1），
+    /// 部分和单调 → 饱和只在真实总和超过 int.MaxValue 时触发，此时最终总和恰为
+    /// int.MaxValue：宽相 host 端 ExceedsBudget(int.MaxValue, 有效上限) 为真 →
+    /// 保护性拒绝本帧；饱和后的 offset ≥ PairCapacity 时收集趟的
+    /// limit = PairCapacity - offset &lt;= 0 检查跳过写入 → 无越界写。
+    /// 溢出在 Job 内部即被防住，不依赖 host 事后检测。
     /// </summary>
     public static class BlockScan
     {
@@ -42,7 +50,7 @@ namespace Ember.Collision
             {
                 int value = source[i];
                 destination[i] = running;
-                running += value;
+                running = SaturatingAdd(running, value);
             }
 
             blockTotals[block] = running;
@@ -59,7 +67,7 @@ namespace Ember.Collision
             {
                 int total = blockTotals[b];
                 blockTotals[b] = running;
-                running += total;
+                running = SaturatingAdd(running, total);
             }
 
             blockTotals[blockCount] = running;
@@ -76,11 +84,20 @@ namespace Ember.Collision
             int baseValue = blockTotals[block];
             if (baseValue == 0) return;
             for (int i = start; i < end; i++)
-                destination[i] += baseValue;
+                destination[i] = SaturatingAdd(destination[i], baseValue);
         }
 
         /// <summary>
-        /// 单线程完整扫描（仅供测试与小规模对拍）。返回元素总数。
+        /// 饱和加法：a + b 超过 int.MaxValue 时钳到 int.MaxValue。
+        /// b &lt;= 0 时 a + b 不可能上溢，直接相加（守卫本身不会溢出：
+        /// b &gt; 0 时 int.MaxValue - b 在 [0, int.MaxValue) 内）。
+        /// </summary>
+        private static int SaturatingAdd(int a, int b) =>
+            b > 0 && a > int.MaxValue - b ? int.MaxValue : a + b;
+
+        /// <summary>
+        /// 单线程完整扫描（仅供测试与小规模对拍）。返回元素总数
+        /// （真实总和超过 int.MaxValue 时返回饱和值 int.MaxValue）。
         /// </summary>
         public static unsafe int ScanSerial(
             int* source, int* destination, int count, int blockSize, int* blockTotals)

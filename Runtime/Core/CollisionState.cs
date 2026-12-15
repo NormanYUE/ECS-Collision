@@ -51,5 +51,19 @@ namespace Ember.Collision
             ShiftHistory();
             HasContact = hasContact;
         }
+
+        /// <summary>
+        /// 保护性拒绝帧专用：把历史位对齐到当前位（HadContact = HasContact），
+        /// 接触状态原样保持、进入/离开边沿全部消除。
+        /// 用于宽相超预算拒绝发布的帧——此时窄相未运行，若直接冻结双位，
+        /// 上一帧遗留的 Enter/Exit 边沿会在每个拒绝帧被重复读到。
+        /// 仅供保护性拒绝帧管线（ContactStateFreezeJob / 窄相系统）调用，
+        /// 不属于组件的公开状态机 API，故为 internal。
+        /// </summary>
+        internal void FreezeEdges()
+        {
+            byte current = (byte)(Flags & ContactBit);
+            Flags = (byte)(current | (current != 0 ? WasContactBit : 0));
+        }
     }
 }

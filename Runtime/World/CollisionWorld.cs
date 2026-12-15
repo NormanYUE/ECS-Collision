@@ -72,6 +72,10 @@ namespace Ember.Collision
         // ---- 接触流形（长度 = contactCapacity）----
         internal BufferHandle Contacts;  // ContactManifold
 
+        // ---- 窄相 witness 缓存（长度 = min(pairCapacity, PairWitnessHardCap)，槽位 = pairIndex）----
+        internal BufferHandle PairWitnessManifolds;  // ContactManifoldWitness（单点流形：法线 + 接触点）
+        internal BufferHandle PairWitnessValid;      // byte（每槽有效位；计数趟无条件写 0/1，防跨帧残留）
+
         // ---- P3 contact pair 历史 / 事件 ----
         internal BufferHandle PreviousContactPairs;  // ContactPairRecord
         internal BufferHandle CurrentContactPairs;   // ContactPairRecord
@@ -95,6 +99,9 @@ namespace Ember.Collision
 
         /// <summary>接触流形容量。</summary>
         public int ContactCapacity;
+
+        /// <summary>witness 缓存元素数（= min(PairCapacity, PairWitnessHardCap)，有硬上限）。</summary>
+        public int PairWitnessCapacity;
 
         /// <summary>contact pair 历史缓冲容量。</summary>
         public int ContactPairCapacity;
@@ -161,6 +168,15 @@ namespace Ember.Collision
 
         /// <summary>当前帧宽相已完整发布，可供 query 读取。</summary>
         public byte QueryReady;
+
+        /// <summary>
+        /// 本帧接触发布已被保护性拒绝（候选 pair 数超出 MaxCandidatePairs 有效上限）。
+        /// 置位时：窄相与事件系统整帧跳过——不写 CollisionState（不制造 Exit）、
+        /// 不合并 / 提交接触事件（上一帧事件历史原样保留）、不发布陈旧流形；
+        /// BVH 与空间查询仍可用（QueryReady 照常置位）。
+        /// 下一帧 ResetFrameCounters 清零即恢复。
+        /// </summary>
+        public byte PublishRejected;
 
         /// <summary>诊断槽数量。</summary>
         public const int DiagnosticSlotCount = 8;
