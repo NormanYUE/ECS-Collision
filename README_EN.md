@@ -30,7 +30,7 @@ branch.
 
 ## Getting the dependencies
 
-Collision 1.0.20 depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11.
+Collision 1.1.0 depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.2.0.
 
 This package depends on two Ember packages and three Unity registry packages:
 
@@ -43,7 +43,7 @@ This package depends on two Ember packages and three Unity registry packages:
 | `com.unity.collections` | Unity registry | No, resolved automatically |
 
 **UPM does not resolve transitive Git dependencies.** The package's own `package.json`
-declares version strings (such as `"com.ember.core": "2.1.6"`), and UPM looks those up in
+declares version strings (such as `"com.ember.core": "2.2.0"`), and UPM looks those up in
 the registry — where these packages do not exist — so resolution fails. Both Ember
 dependencies must therefore be declared in your manifest:
 
@@ -83,11 +83,16 @@ layers systems by read/write conflicts):
 | `CollisionContactEventSystem` | Diffs contact state against the previous frame; emits enter / stay / exit events |
 
 If you also want frustum culling and the spatial index, register the framework's spatial
-group as well (order does not matter — the dependency graph layers it automatically):
+group as well (within one ticker the dependency graph layers read/write conflicts automatically;
+see the recommended cross-package order below):
 
 ```csharp
 manager.GetTicker(updateIdx).Register<SpatialSystemGroup>();
 ```
+
+When combining Ember.Core / Ember.Collision / Ember.Navigation, the recommended cross-package pipeline order is
+`MotionSystemGroup` → `TransformSystemGroup` → `CollisionSystemGroup` (its gather job generates `BoundingVolume`) →
+`SpatialSystemGroup` → `PresentationSystemGroup`; wire the Navigation system groups on their tickers per the Navigation manual.
 
 ### 2. Attach `Collider` and a pose
 
@@ -116,11 +121,12 @@ The remaining components (`CollisionBody` / `CollisionFilter` / `CollisionState`
 `BoundingVolume`) are filled in by `CollisionSetupSystem` — no manual registration.
 Adding `Collider` is all it takes to enter the broadphase.
 
-> **`LocalToWorld` is the pose input and is maintained by the caller.** Neither the
-> framework nor `Ember.Core` writes it: write it once for static bodies, and once per
-> frame after moving/integrating for dynamic bodies (or let your own transform system
-> maintain it). The gather job's query requires `Collider` and `LocalToWorld` together,
-> so an entity without `LocalToWorld` never enters the collision pipeline.
+> **`LocalToWorld` is the collision pose input.** The collision module only reads it,
+> and the framework itself does not write it. Who writes it depends on whether you enable
+> `Ember.Core`'s optional transform system group:
+> - With `TransformSystemGroup` registered, that group writes `LocalToWorld` from `LocalTransform` and the parent hierarchy (it skips `Disabled` / `Prefab` / `ManualTransform` entities and still writes `Static` entities). See the Transform section of the Ember Core manual for details.
+> - Without `TransformSystemGroup`, or for entities tagged `ManualTransform` / maintained by your own system, the caller owns the write: once for static bodies, and once per frame after moving / integrating for dynamic bodies.
+> The gather job's query requires `Collider` and `LocalToWorld` together, so an entity without `LocalToWorld` never enters the collision pipeline.
 
 ### 3. Optional: filters and global configuration
 
@@ -202,6 +208,7 @@ Entities carrying the `Prefab` tag never enter the collision pipeline.
 | `ContactEvent`, `ContactEventPhase`, `PairKey` | Contact events and pair keys |
 | `CollisionState` | Per-entity contact history (`HasContact` / `HadContact` / `EnteredContact` / `ExitedContact`) |
 | `Aabb`, `CollisionRaycastHit` | Bounds and ray hit results |
+| `CollisionBatchQuery`, `CollisionBatchHit`, `CollisionBatchResult`, `CollisionBatchQueryKind`, `CollisionBatchQueryStatus` | Batch spatial-query requests, hits, results and status |
 
 ## Consuming collision
 
@@ -254,7 +261,7 @@ if (world.TryGetContactEvents(out long eventsPtr, out int eventCount))
 
 ```csharp
 using var results = new NativeList<Entity>(Allocator.Temp);
-world.OverlapAabb(queryBounds, belongsToMask, ref results);   // belongsToMask = 0 means any layer
+world.OverlapAabb(queryBounds, belongsToMask, ref results);
 
 if (world.RaycastAabb(origin, direction, maxDistance, belongsToMask, out CollisionRaycastHit hit))
 {
@@ -263,7 +270,72 @@ if (world.RaycastAabb(origin, direction, maxDistance, belongsToMask, out Collisi
 ```
 
 Both traverse the current frame's LBVH, so call them after the broadphase has published
-this frame.
+this frame. `belongsToMask` matches when `(CollisionFilter.BelongsTo & belongsToMask) != 0` and requires the body to be enabled and active: `0` matches no layer, `~0u` matches every layer with `BelongsTo != 0`, and an entity with `BelongsTo == 0` is matched by no mask. Batch queries below use the same rule.
+
+### Batch queries
+
+`world.TryQueryBatch(queries, maxHitsPerQuery, hits, results)` (or `world.GetCollisionWorld().TryQueryBatch(...)`) submits a batch of requests and processes them in parallel against the current frame's published collision snapshot (LBVH and compact body array). It does not rebuild the index or mutate the collision world. Build requests with the `CollisionBatchQuery` static factories:
+
+| Factory | Semantics | Hit fields |
+| --- | --- | --- |
+| `OverlapAabb(bounds, belongsToMask, exclude)` | Current-frame broadphase AABB overlap (broadphase semantics, not exact shape intersection); `Dimension` is not used geometrically because broadphase bounds are already inflated for the configured dimension; an empty `Aabb` yields 0 hits | `Entity`; other fields zero |
+| `Nearest(point, belongsToMask, dimension, exclude)` | Full scan over the compact body array in the current frame's broadphase snapshot (no BVH traversal); top K by distance from the query point to the **collider world center**, ascending. World center = `BodyPose.TransformPoint(Collider.Params.Center)` (`Polygon2D` uses its configured `Params.Center`, not the vertex AABB center); distance is projected by `dimension` (`XY` / `XZ` ignore the normal axis) | `Distance` = center distance; `Position` = world center; `Normal` = zero |
+| `Raycast(origin, direction, maxDistance, belongsToMask, dimension, exclude)` | Exact ray: calls `ShapeQuery.Raycast` for each AABB candidate (supports the `Polygon2D` vertex pool and origins inside shapes); `direction` need not be normalized (normalized internally) | `Distance` = world distance (0 if the origin is inside the shape); `Position` = hit point; `Normal` = unit outward normal pointing back toward the ray origin |
+| `ShapeRange(center, radius, belongsToMask, dimension, exclude)` | Exact sphere / circle range: calls `ShapeQuery.ClosestPoint` for each AABB candidate; a shape hits when signed surface distance from the query center `<= radius` (positive outside, negative inside, so shapes fully inside the sphere are included) | `Distance` = signed surface distance (negative inside, positive outside); `Position` = closest point; `Normal` = unit vector from the closest point to the query center |
+
+**Input and output.** `queries` and `results` have length N, and `results[i]` corresponds to `queries[i]`. `hits` has length at least `N * maxHitsPerQuery`. Request i writes into the hit slice `[i * maxHitsPerQuery, i * maxHitsPerQuery + results[i].Count)` whose capacity is `results[i].Capacity` (= `maxHitsPerQuery`); read only the first `Count` entries.
+
+**Sorting and truncation.** `Nearest` / `Raycast` / `ShapeRange` sort by ascending `Distance`, breaking ties by ascending `Entity.Index` then `Entity.Version`, and keep the best `maxHitsPerQuery` entries; `Truncated = true` whenever matching hits are not written. `OverlapAabb` is unsorted, keeps the first `maxHitsPerQuery` matches in LBVH traversal order, and sets `Truncated = true` when another match is met during traversal. With `maxHitsPerQuery == 0` no snapshot access or traversal runs: valid requests return `Ok` with `Count = 0` and `Truncated = false`.
+
+**Filtering and exclusion.** All four kinds consider only enabled, active bodies. Layer matching is `(CollisionFilter.BelongsTo & belongsToMask) != 0`: `0` matches no layer, and `~0u` matches every layer with `BelongsTo != 0`. `exclude` compares the full `Entity` (Index + Version); the default value or `Entity.Null` excludes nothing.
+
+**Validation, status and readiness.**
+
+- Per-request validity: `Dimension` must be `XY`, `XZ` or `XYZ` (`OverlapAabb` validates it too, though geometrically it only uses the broadphase bounds); `OverlapAabb` bounds must not contain NaN (empty bounds, i.e. `Min > Max` on any axis, return 0 hits); `Nearest` requires a finite point; `Raycast` requires a finite origin, direction length squared `> 1e-12` and finite `maxDistance >= 0`; `ShapeRange` requires a finite center and finite `radius >= 0`. Prefer constructing requests through the factories.
+- Malformed batch arrays throw: all three arrays must be created, `results.Length == queries.Length`, and `hits.Length >= (long)queries.Length * maxHitsPerQuery`; `maxHitsPerQuery < 0` throws `ArgumentOutOfRangeException`. These checks run before the empty-batch and not-ready paths.
+- An invalid request affects only itself: `Status = InvalidParameter`, `Count = 0`, while other requests still run; `StackOverflow` likewise returns `Count = 0` with no partial result.
+- When the collision world is not ready (collision system group not registered, first frame not run, or this frame's broadphase has not published), the call returns `false` and marks every result `QueryNotReady` with `Count = 0` without writing `hits`. An empty `queries` array returns `true` after the length checks. A `true` return means the batch ran; still check each request's `Status`.
+
+**Timing and concurrency.** Queries read the current-frame collision snapshot at call time (the published index and compact body data, plus the `Polygon2D` vertex pool) without building a tree or modifying the collision world; requests write disjoint hit slices. `TryQueryBatch` schedules one batch job on the main thread and calls `Complete()` before returning — there is no returned `JobHandle`, and results are ready when it returns. Results reflect the current-frame snapshot of that call only — do not reuse them as cross-frame data, and do not mutate the collision world or drain / rebuild collision buffers from other threads during the call. Call it after the broadphase has published.
+
+```csharp
+using Ember.Collision;
+using Unity.Collections;
+
+const int maxHitsPerQuery = 4;
+var queries = new NativeArray<CollisionBatchQuery>(2, Allocator.TempJob);
+var hits = new NativeArray<CollisionBatchHit>(2 * maxHitsPerQuery, Allocator.TempJob);
+var results = new NativeArray<CollisionBatchResult>(2, Allocator.TempJob);
+try
+{
+    queries[0] = CollisionBatchQuery.Nearest(playerPosition, ~0u, CollisionDimension.XZ);
+    queries[1] = CollisionBatchQuery.ShapeRange(blastCenter, 3f, 1u << 2, CollisionDimension.XYZ, playerEntity);
+
+    if (world.TryQueryBatch(queries, maxHitsPerQuery, hits, results))
+    {
+        for (int q = 0; q < queries.Length; q++)
+        {
+            if (results[q].Status != CollisionBatchQueryStatus.Ok)
+                continue;
+
+            int offset = q * maxHitsPerQuery;
+            for (int i = 0; i < results[q].Count; i++)
+            {
+                CollisionBatchHit hit = hits[offset + i];
+                // hit.Entity / hit.Distance / hit.Position / hit.Normal
+            }
+        }
+    }
+}
+finally
+{
+    queries.Dispose();
+    hits.Dispose();
+    results.Dispose();
+}
+```
+
+The example allocates `TempJob` arrays per call and disposes them in `finally`; on hot paths, prefer allocating `Allocator.Persistent` arrays once and reusing them, then disposing them on teardown. `TryQueryBatch` is synchronous — results are written when it returns, so there is nothing else to wait for.
 
 ### Geometry queries and snapshot
 

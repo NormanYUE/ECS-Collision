@@ -4,6 +4,26 @@ All notable changes to Ember Collision.
 
 [English](CHANGELOG_EN.md)
 
+## [1.1.0] — 批量空间查询
+
+### Added
+
+- **批量空间查询**：`CollisionWorldView.TryQueryBatch` 与 `World.TryQueryBatch` 扩展一次提交多个请求，在当前帧碰撞快照（LBVH 与紧凑 body 数组）上同步批量执行，复用现有索引、不重建。新增 `CollisionBatchQuery`（静态工厂 `OverlapAabb` / `Nearest` / `Raycast` / `ShapeRange`）、`CollisionBatchHit`、`CollisionBatchResult`、`CollisionBatchQueryKind`、`CollisionBatchQueryStatus`。
+  - `OverlapAabb`：当前帧宽相 AABB 重叠（宽相语义，不按形状精确求交），结果不排序、保留 BVH 遍历顺序。
+  - `Nearest`：按查询点到碰撞体世界中心的距离（按请求 `Dimension` 投影）升序取前 K 条；在当前帧宽相快照的紧凑 body 数组上全量扫描（不遍历 BVH），以保证截断标记准确。
+  - `Raycast`：对 AABB 候选逐个执行 `ShapeQuery.Raycast` 精确几何，支持 `Polygon2D` 顶点池与起点在形状内。
+  - `ShapeRange`：对 AABB 候选逐个执行 `ShapeQuery.ClosestPoint`，按球 / 圆与真实形状的有符号表面距离判定命中。
+  - 排序型请求按 `Distance` 升序、等距按 `Entity.Index` / `Entity.Version` 升序；`maxHitsPerQuery` 上限之外存在匹配时置 `Truncated`。每个请求的状态、错误隔离（`InvalidParameter` / `StackOverflow`）与未就绪批次（`QueryNotReady`）通过 `CollisionBatchResult` 返回。
+
+### Changed
+
+- **依赖更新**：`com.ember.core` 2.1.12 → 2.2.0；`com.ember.ecs` 保持 1.17.0。Collision 1.1.0 接入 Ember.Core 2.2.0。
+- **文档修正**：明确 `belongsToMask` 判定为 `(BelongsTo & mask) != 0`，`0` 不匹配任何层、`~0u` 匹配所有非零层；补充 `LocalToWorld` 可由可选 `TransformSystemGroup` 维护的说明；新增批量查询章节。
+
+### Notes
+
+- 批量查询为当前帧快照上的同步接口；本版本未做性能跑分，不附任何性能数字或估算值。
+
 ## [1.0.21] — 候选预算保护性拒绝、宽相提前过滤、流形 witness 缓存
 
 ### Added

@@ -4,6 +4,26 @@ All notable changes to Ember Collision.
 
 [中文](CHANGELOG.md)
 
+## [1.1.0] — Batch spatial queries
+
+### Added
+
+- **Batch spatial queries**: `CollisionWorldView.TryQueryBatch` and the `World.TryQueryBatch` extension submit multiple requests at once and execute them synchronously on the current frame's collision snapshot (LBVH and compact body array), reusing the existing index without rebuilding it. New types: `CollisionBatchQuery` (static factories `OverlapAabb` / `Nearest` / `Raycast` / `ShapeRange`), `CollisionBatchHit`, `CollisionBatchResult`, `CollisionBatchQueryKind`, `CollisionBatchQueryStatus`.
+  - `OverlapAabb`: current-frame broadphase AABB overlap (broadphase semantics, not exact shape intersection); results are unsorted in BVH traversal order.
+  - `Nearest`: top K by query-point-to-collider-world-center distance (projected by the request's `Dimension`), ascending; a full scan over the compact body array in the current frame's broadphase snapshot (no BVH traversal) keeps the truncation flag accurate.
+  - `Raycast`: runs exact `ShapeQuery.Raycast` on AABB candidates, supporting the `Polygon2D` vertex pool and origins inside shapes.
+  - `ShapeRange`: runs `ShapeQuery.ClosestPoint` on AABB candidates, testing a sphere / circle against exact shape geometry via signed surface distance.
+  - Sorted requests order by ascending `Distance`, then `Entity.Index` / `Entity.Version`; `Truncated` is set when matches exist beyond `maxHitsPerQuery`. Per-request status, error isolation (`InvalidParameter` / `StackOverflow`) and not-ready batches (`QueryNotReady`) are reported through `CollisionBatchResult`.
+
+### Changed
+
+- **Dependency update**: `com.ember.core` 2.1.12 → 2.2.0; `com.ember.ecs` stays at 1.17.0. Collision 1.1.0 builds on Ember.Core 2.2.0.
+- **Documentation fixes**: clarified that `belongsToMask` matches when `(BelongsTo & mask) != 0` — `0` matches no layer and `~0u` matches every non-zero layer; documented that `LocalToWorld` can be maintained by the optional `TransformSystemGroup`; added the batch-query section.
+
+### Notes
+
+- Batch queries are a synchronous API over the current-frame snapshot. No benchmarks were run for this release and no performance figures or estimates are included.
+
 ## [1.0.21] — Candidate-budget protective rejection, broadphase early filtering, manifold witness cache
 
 ### Added
