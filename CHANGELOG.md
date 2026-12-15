@@ -4,6 +4,35 @@ All notable changes to Ember Collision.
 
 [English](CHANGELOG_EN.md)
 
+## [1.0.21] — 候选预算保护性拒绝、宽相提前过滤、流形 witness 缓存
+
+### Added
+
+- **`MaxCandidatePairs` 落实为有效上限**：宽相候选对数超过该值时对**本帧做保护性拒绝**——
+  不发布候选 / 接触 / 事件（`IsPublishRejected` 为 true），但**不制造假 Exit**、保留接触历史与
+  事件归并基准，AABB / 光线等空间查询仍可用；下一正常帧自动恢复。诊断槽
+  `DiagPairCapacityTruncated` 置位并经 `WarnOnDiagnostics` 报出。
+- **非正值回退**：`MaxCandidatePairs <= 0` 时回退 `CollisionConfig.Default.MaxCandidatePairs`，
+  不再出现 0 / 负值导致的容量歧义。
+- **结构上限收敛**：正数 `MaxCandidatePairs` 配置会被收敛到结构上限
+  `PairBudgetMath.MaxRepresentablePairs`（`1<<28`）。该上限由 BufferStore 单类型总元素上限
+  （`1<<30`）与候选容量对共享 int 记录区的放大关系决定，属**结构保护**而非物理内存承诺；
+  默认值不受影响。超出结构上限的预算与等于它等价，超预算仍在扩容之前被保护性拒绝；
+  `CollisionWorldView.NextPowerOfTwo` 对超过 `1<<30` 的取整请求抛
+  `ArgumentOutOfRangeException`，防止倍增死循环。
+- **宽相提前过滤（候选计数变更）**：`PairCountJob` / `PairCollectJob` 在 BVH 叶分支即套用与窄相
+  **同一判定源** `IsCandidateEligible`（层掩码双向 + 可选参与位 / 静态对过滤），候选对数因此下降；
+  候选相对顺序、接触与事件序列保持不变。`SkipInactivePairs` / `SkipStaticPairs` 语义独立保留。
+
+### Changed
+
+- **接触流形 witness 缓存**：`ContactCountJob` 为单点流形缓存 witness（法线 + 接触点），
+  `ContactCollectJob` 直接复用而非重算几何，消除命中对的几何双算；witness 硬上限 16384，
+  超上限或多点流形回退重算。**接触 / 事件结果逐位一致**，仅省去重复计算。
+- **诊断修复**：宽相 `WarnOnDiagnostics` 改读 `DiagnosticFlagPtr`（此前 `Diagnostics` 缓冲无写入者，
+  两条 LogError 永不触发）。
+- 依赖 `com.ember.core` 2.1.11 → 2.1.12。
+
 ## [1.0.20] — 更新框架依赖
 
 - 依赖更新为 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.11。Collision 运行时代码保持不变。

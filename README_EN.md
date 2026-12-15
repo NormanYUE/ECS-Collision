@@ -158,6 +158,17 @@ Remaining `CollisionConfig` fields: `MaxTreeDepth`, `LeafCapacity`, `SolverItera
 `ContactSlop`, `PositionCorrectionRate`, `SleepLinearThreshold`, `SleepTimeThreshold`,
 `SkipStaticPairs`, `SkipInactivePairs`.
 
+> **`MaxCandidatePairs` is the effective cap on candidate pairs**: a value `<= 0` falls back to
+> `CollisionConfig.Default.MaxCandidatePairs`; a positive value is clamped to the structural cap
+> `PairBudgetMath.MaxRepresentablePairs` (`1<<28`, derived from BufferStore's per-type total-element limit —
+> a structural guard, not a physical-memory promise; the default is unaffected).
+> When a frame's candidate-pair count exceeds the cap, the
+> frame is **protectively rejected** — no candidates / contacts / events are published, but no spurious
+> Exit is manufactured, contact history is preserved, and AABB / ray queries still work; the next normal
+> frame recovers automatically (see `IsPublishRejected` and the `DiagPairCapacityTruncated` diagnostic
+> slot). `MaxContacts`, by contrast, only truncates the number of manifolds published for the frame and
+> does not affect the detected count or events.
+
 ### 4. Static bodies, disabled entities and runtime toggles
 
 ```csharp

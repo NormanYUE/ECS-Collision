@@ -146,6 +146,13 @@ config = new CollisionConfig
 `ContactSlop`、`PositionCorrectionRate`、`SleepLinearThreshold`、`SleepTimeThreshold`、
 `SkipStaticPairs`、`SkipInactivePairs`。
 
+> **`MaxCandidatePairs` 是候选对的"有效上限"**：设为 `<= 0` 时回退 `CollisionConfig.Default.MaxCandidatePairs`；
+> 正数配置会被收敛到结构上限 `PairBudgetMath.MaxRepresentablePairs`（`1<<28`，由 BufferStore 单类型总元素上限决定，
+> 属结构保护而非物理内存承诺，默认值不受影响）。
+> 当帧候选对数超过该上限时，本帧被**保护性拒绝**——不发布候选 / 接触 / 事件，但不会制造假 Exit、
+> 保留接触历史，AABB / 光线查询仍可用；下一正常帧自动恢复（见 `IsPublishRejected` 与诊断槽
+> `DiagPairCapacityTruncated`）。`MaxContacts` 则只截断当帧发布的流形数量，不影响检测计数与事件。
+
 ### 4. 静态体、禁用与运行时开关
 
 ```csharp

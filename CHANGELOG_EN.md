@@ -4,6 +4,42 @@ All notable changes to Ember Collision.
 
 [中文](CHANGELOG.md)
 
+## [1.0.21] — Candidate-budget protective rejection, broadphase early filtering, manifold witness cache
+
+### Added
+
+- **`MaxCandidatePairs` is now an effective cap**: when the broadphase candidate-pair count exceeds it,
+  the frame is **protectively rejected** — no candidates / contacts / events are published
+  (`IsPublishRejected` is true), but **no spurious Exit is manufactured**, contact history and the
+  event-merge baseline are preserved, and spatial queries (AABB / ray) still work; the next normal
+  frame recovers automatically. The `DiagPairCapacityTruncated` diagnostic slot is set and reported
+  via `WarnOnDiagnostics`.
+- **Non-positive fallback**: `MaxCandidatePairs <= 0` falls back to `CollisionConfig.Default.MaxCandidatePairs`,
+  removing the capacity ambiguity of a 0 / negative value.
+- **Structural-cap clamping**: a positive `MaxCandidatePairs` is clamped to the structural cap
+  `PairBudgetMath.MaxRepresentablePairs` (`1<<28`). This cap derives from BufferStore's per-type total-element
+  limit (`1<<30`) and how candidate capacity multiplies the shared-int record regions — a **structural guard**,
+  not a physical-memory promise; the default is unaffected. A budget above the structural cap behaves identically
+  to one at it, and an over-budget frame is still protectively rejected before any expansion;
+  `CollisionWorldView.NextPowerOfTwo` throws `ArgumentOutOfRangeException` for rounding requests above `1<<30`,
+  preventing an infinite doubling loop.
+- **Broadphase early filtering (candidate-count change)**: `PairCountJob` / `PairCollectJob` now apply the
+  **same single-source predicate** `IsCandidateEligible` as the narrowphase at the BVH leaf branch
+  (bidirectional layer masks + optional participation / static-pair filtering), so the candidate-pair
+  count drops; candidate relative order, contacts and the event sequence are unchanged. The
+  `SkipInactivePairs` / `SkipStaticPairs` semantics are kept independent.
+
+### Changed
+
+- **Contact-manifold witness cache**: `ContactCountJob` caches a witness (normal + contact point) for
+  single-point manifolds and `ContactCollectJob` reuses it instead of recomputing geometry, eliminating
+  the double geometry evaluation for hit pairs; the witness hard cap is 16384, and over-cap or
+  multi-point manifolds fall back to recomputation. **Contact / event results are bit-identical** —
+  only the redundant computation is removed.
+- **Diagnostics fix**: the broadphase `WarnOnDiagnostics` now reads `DiagnosticFlagPtr` (previously the
+  `Diagnostics` buffer had no writer, so the two LogError calls never fired).
+- Dependency `com.ember.core` 2.1.11 → 2.1.12.
+
 ## [1.0.20] — Framework dependencies
 
 - Update dependencies to `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11. No changes to Collision runtime code.
