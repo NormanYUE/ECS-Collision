@@ -115,6 +115,27 @@ namespace Ember.Collision
                 && view.RaycastAabb(origin, direction, maxDistance, belongsToMask, out hit);
         }
 
+        /// <summary>
+        /// 批量空间查询的 World 扩展。未启用碰撞模块时（或视图不可用）返回 false，并在
+        /// Queries 非空时把 Results 全部标记为 <see cref="CollisionBatchQueryStatus.QueryNotReady"/>。
+        /// 参数校验与逐请求语义同 <see cref="CollisionWorldView.TryQueryBatch"/>。
+        /// </summary>
+        public static bool TryQueryBatch(
+            this World world,
+            NativeArray<CollisionBatchQuery> queries,
+            int maxHitsPerQuery,
+            NativeArray<CollisionBatchHit> hits,
+            NativeArray<CollisionBatchResult> results)
+        {
+            if (world.TryGetCollisionWorld(out CollisionWorldView view))
+                return view.TryQueryBatch(queries, maxHitsPerQuery, hits, results);
+
+            CollisionBatchQueryMath.ValidateBatchArguments(queries, maxHitsPerQuery, hits, results);
+            if (queries.Length > 0)
+                CollisionBatchQueryMath.FillNotReady(results, maxHitsPerQuery);
+            return false;
+        }
+
         /// <summary>向凸形状顶点池追加顶点，返回起始下标（供 <c>ShapeParams.ForConvex</c> 使用）。</summary>
         public static int AppendVertices(this World world, float3[] vertices)
         {

@@ -14,6 +14,14 @@ namespace Ember.Collision
         {
             if (!ctx.World.TryGetCollisionWorld(out CollisionWorldView view)) return;
 
+            // ---------- 保护性拒绝帧：整帧跳过事件归并 ----------
+            // 宽相未发布候选 → DetectedContactCount / ContactEventCount 已被
+            // ResetFrameCounters 清零，CurrentContactPairs 里没有本帧数据。
+            // 若继续 Merge，会把上一帧的 CurrentContactPairs 当「本帧无接触」归并，
+            // 制造整帧假 Exit 并推进 PreviousContactPairCount——历史基准被污染。
+            // 跳过后 PreviousContactPairCount 原样保留，下一正常帧仍与最后发布帧比对。
+            if (view.IsPublishRejected) return;
+
             int currentCount = view.DetectedContactCount;
             int previousCount = view.PreviousContactPairCount;
             view.EnsureContactEventCapacity(currentCount, previousCount);

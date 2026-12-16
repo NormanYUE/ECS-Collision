@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using Ember.Core;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 
@@ -31,6 +32,15 @@ namespace Ember.Collision
 
         /// <summary>BVH 逐层并行合并的宽度下限（低于此宽度的层交给串行收尾）。</summary>
         public const int BvhParallelWidthThreshold = 64;
+
+        /// <summary>
+        /// witness 缓存的元素数硬上限（独立于 pair 容量）。
+        /// 每元素 = Normal(float3) + ContactPoint(float3 + float) = 28 字节，
+        /// 16384 个 ≈ 448 KB，加上同尺寸 byte 有效位图共 ~464 KB——有界、与 pair 数无关。
+        /// 超出上限的 pair（或 Count != 1 的流形）由收集趟走原重算回退，不丢数据。
+        /// 实现细节（witness 缓存是窄相内部机制），不进入公开 API。
+        /// </summary>
+        internal const int PairWitnessHardCap = 16384;
 
         private readonly World m_World;
         private readonly Entity m_Owner;
@@ -193,6 +203,8 @@ namespace Ember.Collision
             state.ContactCounts = m_World.CreateSizedBuffer<int>(16);
             state.ContactOffsets = m_World.CreateSizedBuffer<int>(17);
             state.Contacts = m_World.CreateSizedBuffer<ContactManifold>(16);
+            state.PairWitnessManifolds = m_World.CreateSizedBuffer<ContactManifoldWitness>(16);
+            state.PairWitnessValid = m_World.CreateSizedBuffer<byte>(16);
             state.PreviousContactPairs = m_World.CreateSizedBuffer<ContactPairRecord>(16);
             state.CurrentContactPairs = m_World.CreateSizedBuffer<ContactPairRecord>(16);
             state.ContactPairScratch = m_World.CreateSizedBuffer<ContactPairRecord>(16);
@@ -250,6 +262,11 @@ namespace Ember.Collision
             int grownPairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
             Grow<int>(ref state.ContactCounts, grownPairCapacity);
             Grow<int>(ref state.ContactOffsets, grownPairCapacity + 1);
+            // witness 缓存跟着 pair 容量走，但绝不越过 PairWitnessHardCap（独立硬上限）。
+            Grow<ContactManifoldWitness>(ref state.PairWitnessManifolds,
+                math.min(grownPairCapacity, PairWitnessHardCap));
+            Grow<byte>(ref state.PairWitnessValid,
+                math.min(grownPairCapacity, PairWitnessHardCap));
             Grow<ContactManifold>(ref state.Contacts, contactCapacity);
             Grow<ContactPairRecord>(ref state.PreviousContactPairs, contactCapacity);
             Grow<ContactPairRecord>(ref state.CurrentContactPairs, contactCapacity);
@@ -267,15 +284,22 @@ namespace Ember.Collision
             state.NodeCapacity = m_World.GetBufferLength<BvhNode>(state.BvhNodes);
             state.ThreadCapacity = threadCapacity;
             state.PairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
+            state.PairWitnessCapacity = m_World.GetBufferLength<ContactManifoldWitness>(state.PairWitnessManifolds);
             state.ContactCapacity = m_World.GetBufferLength<ContactManifold>(state.Contacts);
             state.ContactPairCapacity = m_World.GetBufferLength<ContactPairRecord>(state.CurrentContactPairs);
             state.ContactEventCapacity = m_World.GetBufferLength<ContactEvent>(state.ContactEvents);
         }
 
-        /// <summary>向上取整到 2 的幂（0 → 1）。</summary>
+        /// <summary>
+        /// 向上取整到 2 的幂（0 → 1）。超过结构上限 <c>1&lt;&lt;30</c>（BufferStore.MaxCapacity）
+        /// 时抛 <see cref="ArgumentOutOfRangeException"/>：继续倍增会溢出回绕成死循环，这里改为清晰失败。
+        /// </summary>
         public static int NextPowerOfTwo(int value)
         {
             if (value <= 1) return 1;
+            if (value > (1 << 30))
+                throw new ArgumentOutOfRangeException(nameof(value), value,
+                    "候选/接触容量超过结构上限 1<<30（BufferStore.MaxCapacity），拒绝 2 幂取整以防倍增死循环。");
             int result = 1;
             while (result < value) result <<= 1;
             return result;
@@ -287,8 +311,9 @@ namespace Ember.Collision
             int current = m_World.GetBufferLength<T>(handle);
             if (current >= length) return;
 
-            int target = 4;
-            while (target < length) target <<= 1;
+            // 与 NextPowerOfTwo 同一取整口径，最小 4；正常路径行为不变。
+            int target = NextPowerOfTwo(length);
+            if (target < 4) target = 4;
 
             m_World.ResizeBuffer<T>(handle, target);
         }
@@ -306,10 +331,15 @@ namespace Ember.Collision
             int grownPairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
             Grow<int>(ref state.ContactCounts, grownPairCapacity);
             Grow<int>(ref state.ContactOffsets, grownPairCapacity + 1);
+            Grow<ContactManifoldWitness>(ref state.PairWitnessManifolds,
+                math.min(grownPairCapacity, PairWitnessHardCap));
+            Grow<byte>(ref state.PairWitnessValid,
+                math.min(grownPairCapacity, PairWitnessHardCap));
             Grow<int>(ref state.ContactScanBlocks, BlockScan.BlockCount(math.max(1, pairCount), ScanBlockSize) + 1);
             Grow<ContactManifold>(ref state.Contacts, math.max(16, contactCapacityHint));
 
             state.PairCapacity = m_World.GetBufferLength<CandidatePair>(state.CandidatePairs);
+            state.PairWitnessCapacity = m_World.GetBufferLength<ContactManifoldWitness>(state.PairWitnessManifolds);
             state.ContactCapacity = m_World.GetBufferLength<ContactManifold>(state.Contacts);
         }
 
@@ -428,14 +458,23 @@ namespace Ember.Collision
             return baseIndex;
         }
 
-        /// <summary>重置当帧计数器（每帧串行准备阶段调用）。</summary>
+        /// <summary>
+        /// 重置当帧计数器（每帧串行准备阶段调用）。
+        /// DetectedContactCount / ContactEventCount 一并清零：保护性拒绝帧不会重跑窄相与
+        /// 事件系统，若残留上帧值，TryGetContacts / TryGetContactEvents 会重播上一帧数据。
+        /// PreviousContactPairCount <b>刻意不清</b>：它是事件归并的历史基准，清掉会让
+        /// 下一正常帧把全部既有接触误报为 Enter。
+        /// </summary>
         public void ResetFrameCounters()
         {
             ref var state = ref MutableState;
             state.CandidatePairCount = 0;
             state.ContactCount = 0;
+            state.DetectedContactCount = 0;
+            state.ContactEventCount = 0;
             state.InternalNodeCount = 0;
             state.QueryReady = 0;
+            state.PublishRejected = 0;
             state.OverflowCount = 0;
 
             var diagnostics = m_World.GetBuffer<int>(state.Diagnostics);
@@ -585,6 +624,12 @@ namespace Ember.Collision
         /// <summary>候选 pair buffer 容量（= <c>CandidatePairPtr</c> 可取的元素数）。</summary>
         public readonly int PairCapacity => State.PairCapacity;
 
+        /// <summary>
+        /// witness 缓存元素数（= min(PairCapacity, <see cref="PairWitnessHardCap"/>)）。
+        /// 窄相 witness 是内部实现细节，不进入公开 API。
+        /// </summary>
+        internal readonly int PairWitnessCapacity => State.PairWitnessCapacity;
+
         /// <summary>接触流形 buffer 容量（= <c>ContactPtr</c> 可取的元素数）。</summary>
         public readonly int ContactCapacity => State.ContactCapacity;
 
@@ -602,6 +647,19 @@ namespace Ember.Collision
 
         /// <summary>当前帧宽相是否已完整发布。</summary>
         public readonly bool IsQueryReady => State.QueryReady != 0;
+
+        /// <summary>
+        /// 本帧接触发布是否已被保护性拒绝（候选 pair 超出 MaxCandidatePairs 有效上限）。
+        /// 拒绝帧：窄相 / 事件系统必须整帧跳过，不写状态、不提交事件、不发布流形。
+        /// </summary>
+        public readonly bool IsPublishRejected => State.PublishRejected != 0;
+
+        /// <summary>标记本帧接触发布被保护性拒绝（宽相在预算检查失败时调用）。</summary>
+        internal void SetPublishRejected()
+        {
+            ref var state = ref MutableState;
+            state.PublishRejected = 1;
+        }
 
         /// <summary>并行遍历栈。</summary>
         internal readonly long TraversalStackPtr =>
@@ -629,6 +687,18 @@ namespace Ember.Collision
         internal readonly long ContactOffsetPtr =>
             NativePointer<int>(State.ContactOffsets, math.max(1, State.PairCapacity + 1));
 
+        /// <summary>
+        /// witness 缓存（长度 = <see cref="PairWitnessCapacity"/>，槽位 = pairIndex）。
+        /// 仅计数趟写过的槽（<see cref="PairWitnessValidPtr"/> 同下标为 1）内容有效。
+        /// </summary>
+        internal readonly long PairWitnessPtr =>
+            NativePointer<ContactManifoldWitness>(State.PairWitnessManifolds,
+                math.max(1, State.PairWitnessCapacity));
+
+        /// <summary>witness 有效位图（长度 = <see cref="PairWitnessCapacity"/>，byte 0/1）。</summary>
+        internal readonly long PairWitnessValidPtr =>
+            NativePointer<byte>(State.PairWitnessValid, math.max(1, State.PairWitnessCapacity));
+
         /// <summary>接触流形数组。</summary>
         public readonly long ContactPtr =>
             NativePointer<ContactManifold>(State.Contacts, State.ContactCapacity);
@@ -644,6 +714,109 @@ namespace Ember.Collision
 
         internal readonly long ContactEventPtr =>
             NativePointer<ContactEvent>(State.ContactEvents, State.ContactEventCapacity);
+
+        /// <summary>
+        /// 批量空间查询：按每个请求独立遍历当前帧 LBVH，结果写入 <paramref name="hits"/> 的固定切片
+        /// （请求 i 的切片起始 = i * maxHitsPerQuery，容量 = maxHitsPerQuery）。
+        ///
+        /// 语义与约束：
+        /// <list type="bullet">
+        ///   <item><paramref name="queries"/> / <paramref name="hits"/> / <paramref name="results"/> 必须已创建，
+        ///   Results 长度等于 Queries 长度，Hits 长度至少为 <c>(long)Queries.Length * maxHitsPerQuery</c>
+        ///   （乘法用 long 校验；不满足抛 <see cref="ArgumentException"/>，maxHitsPerQuery &lt; 0 抛
+        ///   <see cref="ArgumentOutOfRangeException"/>）。</item>
+        ///   <item>Queries 为空集合时直接返回 true（不调度、不写结果）。</item>
+        ///   <item>当帧宽相尚未发布（<see cref="IsQueryReady"/> 为 false）时返回 false：全部 Results 置
+        ///   <see cref="CollisionBatchQueryStatus.QueryNotReady"/>、Count 0，Hits 不写。</item>
+        ///   <item>请求参数非法时该请求 Status = <see cref="CollisionBatchQueryStatus.InvalidParameter"/>、Count 0，
+        ///   不影响同批其他请求。</item>
+        ///   <item>非 Ok 请求的 Count 必为 0；截断时 Truncated = true 且只保留前 Capacity 条
+        ///   （Nearest / Raycast / ShapeRange 保留最优先的 Capacity 条并按规则排序；
+        ///   OverlapAabb 保留遍历中前 Capacity 条、不排序）。</item>
+        ///   <item>maxHitsPerQuery == 0 时不做遍历：Status = Ok、Count = 0、Truncated = false。</item>
+        ///   <item>所有维度读取与旧 <see cref="OverlapAabb"/> 一致（只读当前帧快照，不保留跨帧引用）；
+        ///   方法在主线程调度一次批量 Job 并立即 Complete 后返回，不产生托管分配。</item>
+        /// </list>
+        /// </summary>
+        public unsafe bool TryQueryBatch(
+            NativeArray<CollisionBatchQuery> queries,
+            int maxHitsPerQuery,
+            NativeArray<CollisionBatchHit> hits,
+            NativeArray<CollisionBatchResult> results)
+        {
+            CollisionBatchQueryMath.ValidateBatchArguments(queries, maxHitsPerQuery, hits, results);
+            if (queries.Length == 0)
+                return true;
+
+            CollisionWorld state = State;
+            if (state.QueryReady == 0)
+            {
+                CollisionBatchQueryMath.FillNotReady(results, maxHitsPerQuery);
+                return false;
+            }
+
+            int bodyCount = state.BodyCount;
+            long nodes = 0L;
+            long order = 0L;
+            long entities = 0L;
+            long bounds = 0L;
+            long poses = 0L;
+            long colliders = 0L;
+            long filters = 0L;
+            long flags = 0L;
+            long vertices = 0L;
+            int vertexPoolLength = state.VertexPoolCount;
+
+            if (bodyCount > 0)
+            {
+                nodes = NativePointer<BvhNode>(state.BvhNodes, state.NodeCapacity);
+                order = NativePointer<int>(
+                    state.SortResultInScratch != 0 ? state.BodyOrderScratch : state.BodyOrder,
+                    bodyCount);
+                entities = NativePointer<Entity>(state.BodyEntities, bodyCount);
+                bounds = NativePointer<Aabb>(state.BodyBounds, bodyCount);
+                poses = NativePointer<BodyPose>(state.BodyPoses, bodyCount);
+                colliders = NativePointer<Collider>(state.BodyColliders, bodyCount);
+                filters = NativePointer<CollisionFilter>(state.BodyFilters, bodyCount);
+                flags = NativePointer<byte>(state.BodyFlags, bodyCount);
+                if (vertexPoolLength > 0)
+                    vertices = NativePointer<float3>(state.Vertices, vertexPoolLength);
+
+                if (nodes == 0L || order == 0L || entities == 0L || bounds == 0L ||
+                    poses == 0L || colliders == 0L || filters == 0L || flags == 0L)
+                {
+                    // 不应发生：QueryReady 表示宽相缓冲已发布完整。保守按未就绪返回，不写部分结果。
+                    CollisionBatchQueryMath.FillNotReady(results, maxHitsPerQuery);
+                    return false;
+                }
+            }
+            else if (vertexPoolLength > 0)
+            {
+                vertices = NativePointer<float3>(state.Vertices, vertexPoolLength);
+            }
+
+            var job = new CollisionBatchQueryJob
+            {
+                Queries = queries,
+                Hits = hits,
+                Results = results,
+                MaxHitsPerQuery = maxHitsPerQuery,
+                NodesPtr = nodes,
+                OrderPtr = order,
+                EntitiesPtr = entities,
+                BoundsPtr = bounds,
+                PosesPtr = poses,
+                CollidersPtr = colliders,
+                FiltersPtr = filters,
+                FlagsPtr = flags,
+                VerticesPtr = vertices,
+                BodyCount = bodyCount,
+                LeafCapacity = state.LeafCapacity,
+                VertexPoolLength = vertexPoolLength,
+            };
+            job.Schedule(queries.Length, 1).Complete();
+            return true;
+        }
 
         /// <summary>
         /// 当前帧 LBVH 的 AABB overlap 查询。结果追加到调用方容器；返回 false 不保留部分结果。
@@ -786,14 +959,8 @@ namespace Ember.Collision
             int bodyCount,
             uint belongsToMask,
             CollisionFilter* filters,
-            byte* flags)
-        {
-            byte participation = (byte)(CollisionBody.EnabledBit | CollisionBody.ActiveBit);
-            return body >= 0
-                && body < bodyCount
-                && (filters[body].BelongsTo & belongsToMask) != 0
-                && (flags[body] & participation) == participation;
-        }
+            byte* flags) =>
+            CollisionBatchQueryMath.IsQueryable(body, bodyCount, belongsToMask, filters, flags);
 
         /// <summary>
         /// 向凸形状顶点池追加顶点，返回起始下标。

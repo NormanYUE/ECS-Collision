@@ -2,7 +2,93 @@
 
 All notable changes to Ember Collision.
 
-[中文](CHANGELOG.md)
+## [1.2.1] — 2026-12-16 — Contact index storage optimization
+
+### Changed
+
+- **Contact index storage optimization**: building on the existing per-entity queries and capacity reuse across `Rebuild`, each manifold snapshot is retained once and entity partitions store only indices, reducing duplicate lookups and copies; `Rebuild`, `GetContacts`, `GetContactCount`, `IsTouching`, `Status` / `Version` semantics and the `Dispose` release contract are unchanged.
+- **Dependency update**: `com.ember.core` 2.3.0 → 2.3.1; `com.ember.ecs` stays at 1.17.0.
+
+## [1.2.0] — Shape casts and per-entity contact queries
+
+### Added
+
+- **Shape casts**: batch-query channel gains `CollisionBatchQuery.SphereCast` (3D) / `CollisionBatchQuery.CircleCast` (XY / XZ plane) — a sphere/circle of radius `radius` sweeps from `origin` along `direction` (normalized in the active plane) for `maxDistance` travel, finding the **first contact** against colliders on the current frame's static snapshot: `Distance` is the center travel (initial overlap is 0), `Position` is the target-surface contact point, `Normal` is the outward normal; hits sort by first-contact distance ascending, ties by Entity.Index/Version, `Truncated` set beyond `maxHitsPerQuery`. Broadphase uses the segment-endpoint AABB inflated by `radius` per side (inactive axis expanded by dimension) as a conservative filter; narrowphase solved exactly by `CollisionCastMath.Cast` (inflated box never counts as a hit; diagonal grazing / endpoints / tangency / zero radius handled by the exact predicate: overlap ⇔ signed distance ≤ radius). `maxDistance = 0` is legal (initial-overlap hits only); `SphereCast` is XYZ only, `CircleCast` is XY / XZ only — the other dimension yields `InvalidParameter` for that request.
+- **Per-entity contact queries**: new optional index `CollisionContactIndex` — `Rebuild` copies current-frame published manifolds into own native containers with a bidirectional entity index (no world pointers), `GetContacts(entity, ref NativeList<ContactManifold>)` / `GetContactCount` / `IsTouching` query per entity; `Status` distinguishes `NotReady` (not published), `PublishRejected` (candidate-budget protective-rejection frame — index cleared, no stale data), `Incomplete` (published count below detected count — partial publish, never treat as complete), `ValidEmpty` (ready, no contacts), `Complete` (fully published); `Version` increments per rebuild for stale-generation detection; value-type lifetime — hold a single instance, `Dispose` when done, copies share native handles.
+
+### Changed
+
+- **Dependency update**: `com.ember.core` 2.2.0 → 2.3.0; `com.ember.ecs` stays at 1.17.0.
+
+### Notes
+
+- Casts and per-entity contact queries read the current frame's published snapshot / manifolds, valid only within the calling frame — do not cache across frames; no benchmarks run for this release, no performance figures attached.
+
+## [1.1.0] — Batch spatial queries
+
+### Added
+
+- **Batch spatial queries**: `CollisionWorldView.TryQueryBatch` and the `World.TryQueryBatch` extension submit multiple requests at once and execute them synchronously on the current frame's collision snapshot (LBVH and compact body array), reusing the existing index without rebuilding it. New types: `CollisionBatchQuery` (static factories `OverlapAabb` / `Nearest` / `Raycast` / `ShapeRange`), `CollisionBatchHit`, `CollisionBatchResult`, `CollisionBatchQueryKind`, `CollisionBatchQueryStatus`.
+  - `OverlapAabb`: current-frame broadphase AABB overlap (broadphase semantics, not exact shape intersection); results are unsorted in BVH traversal order.
+  - `Nearest`: top K by query-point-to-collider-world-center distance (projected by the request's `Dimension`), ascending; a full scan over the compact body array in the current frame's broadphase snapshot (no BVH traversal) keeps the truncation flag accurate.
+  - `Raycast`: runs exact `ShapeQuery.Raycast` on AABB candidates, supporting the `Polygon2D` vertex pool and origins inside shapes.
+  - `ShapeRange`: runs `ShapeQuery.ClosestPoint` on AABB candidates, testing a sphere / circle against exact shape geometry via signed surface distance.
+  - Sorted requests order by ascending `Distance`, then `Entity.Index` / `Entity.Version`; `Truncated` is set when matches exist beyond `maxHitsPerQuery`. Per-request status, error isolation (`InvalidParameter` / `StackOverflow`) and not-ready batches (`QueryNotReady`) are reported through `CollisionBatchResult`.
+
+### Changed
+
+- **Dependency update**: `com.ember.core` 2.1.12 → 2.2.0; `com.ember.ecs` stays at 1.17.0. Collision 1.1.0 builds on Ember.Core 2.2.0.
+- **Documentation fixes**: clarified that `belongsToMask` matches when `(BelongsTo & mask) != 0` — `0` matches no layer and `~0u` matches every non-zero layer; documented that `LocalToWorld` can be maintained by the optional `TransformSystemGroup`; added the batch-query section.
+
+### Notes
+
+- Batch queries are a synchronous API over the current-frame snapshot. No benchmarks were run for this release and no performance figures or estimates are included.
+
+## [1.0.21] — Candidate-budget protective rejection, broadphase early filtering, manifold witness cache
+
+### Added
+
+- **`MaxCandidatePairs` is now an effective cap**: when the broadphase candidate-pair count exceeds it,
+  the frame is **protectively rejected** — no candidates / contacts / events are published
+  (`IsPublishRejected` is true), but **no spurious Exit is manufactured**, contact history and the
+  event-merge baseline are preserved, and spatial queries (AABB / ray) still work; the next normal
+  frame recovers automatically. The `DiagPairCapacityTruncated` diagnostic slot is set and reported
+  via `WarnOnDiagnostics`.
+- **Non-positive fallback**: `MaxCandidatePairs <= 0` falls back to `CollisionConfig.Default.MaxCandidatePairs`,
+  removing the capacity ambiguity of a 0 / negative value.
+- **Structural-cap clamping**: a positive `MaxCandidatePairs` is clamped to the structural cap
+  `PairBudgetMath.MaxRepresentablePairs` (`1<<28`). This cap derives from BufferStore's per-type total-element
+  limit (`1<<30`) and how candidate capacity multiplies the shared-int record regions — a **structural guard**,
+  not a physical-memory promise; the default is unaffected. A budget above the structural cap behaves identically
+  to one at it, and an over-budget frame is still protectively rejected before any expansion;
+  `CollisionWorldView.NextPowerOfTwo` throws `ArgumentOutOfRangeException` for rounding requests above `1<<30`,
+  preventing an infinite doubling loop.
+- **Broadphase early filtering (candidate-count change)**: `PairCountJob` / `PairCollectJob` now apply the
+  **same single-source predicate** `IsCandidateEligible` as the narrowphase at the BVH leaf branch
+  (bidirectional layer masks + optional participation / static-pair filtering), so the candidate-pair
+  count drops; candidate relative order, contacts and the event sequence are unchanged. The
+  `SkipInactivePairs` / `SkipStaticPairs` semantics are kept independent.
+
+### Changed
+
+- **Contact-manifold witness cache**: `ContactCountJob` caches a witness (normal + contact point) for
+  single-point manifolds and `ContactCollectJob` reuses it instead of recomputing geometry, eliminating
+  the double geometry evaluation for hit pairs; the witness hard cap is 16384, and over-cap or
+  multi-point manifolds fall back to recomputation. **Contact / event results are bit-identical** —
+  only the redundant computation is removed.
+- **Diagnostics fix**: the broadphase `WarnOnDiagnostics` now reads `DiagnosticFlagPtr` (previously the
+  `Diagnostics` buffer had no writer, so the two LogError calls never fired).
+- Dependency `com.ember.core` 2.1.11 → 2.1.12.
+
+## [1.0.20] — Framework dependencies
+
+- Update dependencies to `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11. No changes to Collision runtime code.
+
+## [1.0.19] — Framework dependencies
+
+### Changed
+
+- Use `com.ember.ecs` 1.16.1, `com.ember.core` 2.1.10 for the entity and component CRUD improvements in Ember 1.16.1.
 
 ## [1.0.18] — Depends on Ember 1.16.0 and Core 2.1.9
 

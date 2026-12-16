@@ -50,6 +50,26 @@ namespace Ember.Collision
                 return;
             }
 
+            // ---------- 保护性拒绝帧：整条窄相链跳过（在 ContactFlagClearJob 调度之前） ----------
+            // 宽相因 MaxCandidatePairs 超预算拒绝发布本帧接触。此时若继续跑窄相，
+            // FlagMark 会按上一帧的陈旧候选写 ContactFlags、StateWrite 会把「本帧无接触」
+            // 写进 CollisionState——两者都会制造假 Exit。这里：
+            // - 不排任何 P2 Job（不写 CollisionState、不制造 Enter/Exit、不发布陈旧流形）；
+            // - 冻结双位（FreezeEdges：HadContact = HasContact）：接触状态保持，
+            //   上一帧遗留的边沿被消除，消费方不会在每个拒绝帧重复读到同一 Enter/Exit；
+            // - 事件历史不动：PreviousContactPairCount 由 ResetFrameCounters 刻意保留，
+            //   下一正常帧的 Merge 仍以最后发布帧为基准。
+            if (view.IsPublishRejected)
+            {
+                LastContactCount = 0;
+                new ContactStateFreezeJob
+                {
+                    ChunkInfosPtr = view.ChunkInfoPtr,
+                }.Schedule(view.ChunkCount, 8, default).Complete();
+                FreezeDisabledStates(ctx);
+                return;
+            }
+
             int bodyCount = view.BodyCount;
             JobHandle clearFlags = new ContactFlagClearJob
             {
@@ -144,6 +164,9 @@ namespace Ember.Collision
                 PairCapacity = view.PairCapacity,
                 Dimension = config.Dimension,
                 SkipStaticPairs = config.SkipStaticPairs,
+                PairWitnessPtr = view.PairWitnessPtr,
+                PairWitnessValidPtr = view.PairWitnessValidPtr,
+                PairWitnessCapacity = view.PairWitnessCapacity,
             }.Schedule(pairCount, 64, dependency);
 
             handle = new ScanBlockJob
@@ -196,6 +219,9 @@ namespace Ember.Collision
                 ContactCapacity = view.ContactCapacity,
                 Dimension = config.Dimension,
                 SkipStaticPairs = config.SkipStaticPairs,
+                PairWitnessPtr = view.PairWitnessPtr,
+                PairWitnessValidPtr = view.PairWitnessValidPtr,
+                PairWitnessCapacity = view.PairWitnessCapacity,
             }.Schedule(pairCount, 64, dependency);
         }
 
@@ -234,6 +260,24 @@ namespace Ember.Collision
                 {
                     ref CollisionState state = ref states[row];
                     state.SetFrameContact(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 拒绝帧的 Disabled chunk 冻结版本：与 <see cref="AdvanceDisabledStates"/> 同一遍历，
+        /// 但只把历史位对齐到当前位（保持接触、消除边沿），不能 SetFrameContact(false)——
+        /// 那会按「本帧无接触」写位、制造整帧假 Exit。
+        /// </summary>
+        private void FreezeDisabledStates(SystemContext ctx)
+        {
+            foreach (var chunk in ctx.QueryChunks(m_DisabledStateQuery))
+            {
+                ChunkColumn<CollisionState> states = chunk.Write<CollisionState>();
+                for (int row = 0; row < states.Count; row++)
+                {
+                    ref CollisionState state = ref states[row];
+                    state.FreezeEdges();
                 }
             }
         }

@@ -29,6 +29,9 @@ namespace Ember.Collision
         /// <summary>稠密 body 标志位（含 Enabled / Active 位）；配合 <see cref="SkipInactive"/> 过滤未参与体。</summary>
         [NativeDisableUnsafePtrRestriction] public long BodyFlagsPtr;
 
+        /// <summary>稠密 body 层掩码（CollisionFilter）；为空（0）时退化为仅参与位过滤。</summary>
+        [NativeDisableUnsafePtrRestriction] public long BodyFiltersPtr;
+
         [NativeSetThreadIndex] public int ThreadIndex;
 
         public int Root;
@@ -37,6 +40,10 @@ namespace Ember.Collision
 
         /// <summary>是否跳过未参与碰撞的体（判定用 <see cref="ParticipationBits"/>）。传 0 位即不过滤。</summary>
         public byte ParticipationBits;
+
+        /// <summary>与窄相同源的成对过滤开关（判定收敛在 NarrowphaseMath.IsCandidateEligible）。</summary>
+        public bool SkipStaticPairs;
+        public bool SkipInactivePairs;
 
         public unsafe void Execute(int leafIndex)
         {
@@ -56,10 +63,15 @@ namespace Ember.Collision
 
                 Aabb bounds = BodyBounds[body];
 
-                // 自身 / 对手的参与位过滤都在 BvhBuilder 里（单一事实来源，CLI 可测）。
+                var BodyFilters = (CollisionFilter*)BodyFiltersPtr;
+
+                // 自身 / 对手的参与位过滤都在 BvhBuilder 里（单一事实来源，CLI 可测）；
+                // 层掩码 / 静态-静态判定与窄相 NarrowphaseMath.IsCandidateEligible 同源，
+                // 提前到 BVH 叶分支只是省掉白做的遍历与计数，不改变候选集合的语义。
                 var result = BvhBuilder.CountHierarchyOverlaps(
                     (BvhNode*)Nodes, Root, leafIndex, &bounds, stack, StackDepth,
-                    SortedOrder, BodyFlags, ParticipationBits);
+                    SortedOrder, BodyFlags, ParticipationBits,
+                    BodyFilters, SkipStaticPairs, SkipInactivePairs);
 
                 if (result.Overflow)
                 {

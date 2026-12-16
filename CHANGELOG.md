@@ -2,7 +2,86 @@
 
 All notable changes to Ember Collision.
 
-[English](CHANGELOG_EN.md)
+## [1.2.1] — 2026-12-16 — 接触索引存储优化
+
+### Changed
+
+- **接触索引存储优化**：在既有按实体查询与跨 `Rebuild` 容量复用基础上，每份流形快照仅保留一份、实体分区只保存下标，压缩重复查表与复制；`Rebuild`、`GetContacts`、`GetContactCount`、`IsTouching`、`Status` / `Version` 语义以及 `Dispose` 释放契约不变。
+- **依赖更新**：`com.ember.core` 2.3.0 → 2.3.1；`com.ember.ecs` 保持 1.17.0。
+
+## [1.2.0] — 形状扫掠与按实体接触查询
+
+### Added
+
+- **形状扫掠**：批量查询通道新增 `CollisionBatchQuery.SphereCast`（三维）/ `CollisionBatchQuery.CircleCast`（XY / XZ 平面）——半径 `radius` 的球/圆从 `origin` 沿 `direction`（活动平面内归一化）移动 `maxDistance` 行程，与当前帧静态快照（LBVH 与紧凑 body 数组）中的碰撞体求**首次接触**：`Distance` 为中心行程（初始重叠为 0），`Position` 为目标表面接触点，`Normal` 为外法线；命中按首次接触距离升序、等距按 Entity.Index/Version 升序，超出 `maxHitsPerQuery` 置 `Truncated`。宽相用线段端点包围盒各侧膨胀 `radius`（无效轴按维度撑开）保守过滤，窄相由 `CollisionCastMath.Cast` 精确求解（膨胀盒不算命中；斜角擦边 / 端点 / 相切 / 零半径由精确判定处理：重叠 ⇔ 有符号距离 ≤ radius）。`maxDistance = 0` 合法（仅初始重叠命中）；`SphereCast` 仅 XYZ、`CircleCast` 仅 XY / XZ，传其余维度该请求 `InvalidParameter`。
+- **按实体接触查询**：新增可选索引 `CollisionContactIndex`——`Rebuild` 把当帧已发布流形复制进自有 native 容器并建立双向实体索引（不持有 world 指针），`GetContacts(entity, ref NativeList<ContactManifold>)` / `GetContactCount` / `IsTouching` 按实体查询；`Status` 区分 `NotReady`（未发布）、`PublishRejected`（候选预算保护性拒绝帧——索引清空、不保留陈旧数据）、`Incomplete`（已发布数少于检测数——部分发布，不冒充全量）、`ValidEmpty`（就绪无接触）、`Complete`（完整发布）；`Version` 每次重建加一供旧代失效检测；值类型生命周期——单实例持有、用完 `Dispose`，拷贝共享 native 句柄。
+
+### Changed
+
+- **依赖更新**：`com.ember.core` 2.2.0 → 2.3.0；`com.ember.ecs` 保持 1.17.0。
+
+### Notes
+
+- 扫掠与按实体接触查询均读取当帧已发布快照 / 流形，仅在调用帧内有效，勿跨帧缓存；本版本未做性能跑分，不附性能数字。
+
+## [1.1.0] — 批量空间查询
+
+### Added
+
+- **批量空间查询**：`CollisionWorldView.TryQueryBatch` 与 `World.TryQueryBatch` 扩展一次提交多个请求，在当前帧碰撞快照（LBVH 与紧凑 body 数组）上同步批量执行，复用现有索引、不重建。新增 `CollisionBatchQuery`（静态工厂 `OverlapAabb` / `Nearest` / `Raycast` / `ShapeRange`）、`CollisionBatchHit`、`CollisionBatchResult`、`CollisionBatchQueryKind`、`CollisionBatchQueryStatus`。
+  - `OverlapAabb`：当前帧宽相 AABB 重叠（宽相语义，不按形状精确求交），结果不排序、保留 BVH 遍历顺序。
+  - `Nearest`：按查询点到碰撞体世界中心的距离（按请求 `Dimension` 投影）升序取前 K 条；在当前帧宽相快照的紧凑 body 数组上全量扫描（不遍历 BVH），以保证截断标记准确。
+  - `Raycast`：对 AABB 候选逐个执行 `ShapeQuery.Raycast` 精确几何，支持 `Polygon2D` 顶点池与起点在形状内。
+  - `ShapeRange`：对 AABB 候选逐个执行 `ShapeQuery.ClosestPoint`，按球 / 圆与真实形状的有符号表面距离判定命中。
+  - 排序型请求按 `Distance` 升序、等距按 `Entity.Index` / `Entity.Version` 升序；`maxHitsPerQuery` 上限之外存在匹配时置 `Truncated`。每个请求的状态、错误隔离（`InvalidParameter` / `StackOverflow`）与未就绪批次（`QueryNotReady`）通过 `CollisionBatchResult` 返回。
+
+### Changed
+
+- **依赖更新**：`com.ember.core` 2.1.12 → 2.2.0；`com.ember.ecs` 保持 1.17.0。Collision 1.1.0 接入 Ember.Core 2.2.0。
+- **文档修正**：明确 `belongsToMask` 判定为 `(BelongsTo & mask) != 0`，`0` 不匹配任何层、`~0u` 匹配所有非零层；补充 `LocalToWorld` 可由可选 `TransformSystemGroup` 维护的说明；新增批量查询章节。
+
+### Notes
+
+- 批量查询为当前帧快照上的同步接口；本版本未做性能跑分，不附任何性能数字或估算值。
+
+## [1.0.21] — 候选预算保护性拒绝、宽相提前过滤、流形 witness 缓存
+
+### Added
+
+- **`MaxCandidatePairs` 落实为有效上限**：宽相候选对数超过该值时对**本帧做保护性拒绝**——
+  不发布候选 / 接触 / 事件（`IsPublishRejected` 为 true），但**不制造假 Exit**、保留接触历史与
+  事件归并基准，AABB / 光线等空间查询仍可用；下一正常帧自动恢复。诊断槽
+  `DiagPairCapacityTruncated` 置位并经 `WarnOnDiagnostics` 报出。
+- **非正值回退**：`MaxCandidatePairs <= 0` 时回退 `CollisionConfig.Default.MaxCandidatePairs`，
+  不再出现 0 / 负值导致的容量歧义。
+- **结构上限收敛**：正数 `MaxCandidatePairs` 配置会被收敛到结构上限
+  `PairBudgetMath.MaxRepresentablePairs`（`1<<28`）。该上限由 BufferStore 单类型总元素上限
+  （`1<<30`）与候选容量对共享 int 记录区的放大关系决定，属**结构保护**而非物理内存承诺；
+  默认值不受影响。超出结构上限的预算与等于它等价，超预算仍在扩容之前被保护性拒绝；
+  `CollisionWorldView.NextPowerOfTwo` 对超过 `1<<30` 的取整请求抛
+  `ArgumentOutOfRangeException`，防止倍增死循环。
+- **宽相提前过滤（候选计数变更）**：`PairCountJob` / `PairCollectJob` 在 BVH 叶分支即套用与窄相
+  **同一判定源** `IsCandidateEligible`（层掩码双向 + 可选参与位 / 静态对过滤），候选对数因此下降；
+  候选相对顺序、接触与事件序列保持不变。`SkipInactivePairs` / `SkipStaticPairs` 语义独立保留。
+
+### Changed
+
+- **接触流形 witness 缓存**：`ContactCountJob` 为单点流形缓存 witness（法线 + 接触点），
+  `ContactCollectJob` 直接复用而非重算几何，消除命中对的几何双算；witness 硬上限 16384，
+  超上限或多点流形回退重算。**接触 / 事件结果逐位一致**，仅省去重复计算。
+- **诊断修复**：宽相 `WarnOnDiagnostics` 改读 `DiagnosticFlagPtr`（此前 `Diagnostics` 缓冲无写入者，
+  两条 LogError 永不触发）。
+- 依赖 `com.ember.core` 2.1.11 → 2.1.12。
+
+## [1.0.20] — 更新框架依赖
+
+- 依赖更新为 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.11。Collision 运行时代码保持不变。
+
+## [1.0.19] — 更新框架依赖
+
+### Changed
+
+- 依赖更新为 `com.ember.ecs` 1.16.1、`com.ember.core` 2.1.10，接入 Ember 1.16.1 的实体和组件增删改查优化。
 
 ## [1.0.18] — 依赖提升至 Ember 1.16.0、Core 2.1.9
 

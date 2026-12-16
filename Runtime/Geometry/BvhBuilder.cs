@@ -170,7 +170,33 @@ namespace Ember.Collision
             int stackCapacity,
             int* sortedOrder = null,
             byte* bodyFlags = null,
-            byte participationBits = 0)
+            byte participationBits = 0) =>
+            // 旧签名转发：无过滤器参数时行为与历史版本完全一致。
+            CountHierarchyOverlaps(
+                nodes, root, leafIndex, queryBounds, stack, stackCapacity,
+                sortedOrder, bodyFlags, participationBits,
+                null, false, true);
+
+        /// <summary>
+        /// 带成对过滤的候选计数重载。过滤语义与窄相
+        /// <see cref="NarrowphaseMath.IsCandidateEligible"/> 完全同源：
+        /// 参与位（可关）+ 静态-静态（可关）+ 层掩码双向。
+        /// <paramref name="bodyFilters"/> 为空且两个开关都为默认时，
+        /// 退化为与旧签名相同的逐体参与位判定。
+        /// </summary>
+        internal static unsafe TraversalResult CountHierarchyOverlaps(
+            BvhNode* nodes,
+            int root,
+            int leafIndex,
+            Aabb* queryBounds,
+            int* stack,
+            int stackCapacity,
+            int* sortedOrder,
+            byte* bodyFlags,
+            byte participationBits,
+            CollisionFilter* bodyFilters,
+            bool skipStaticPairs,
+            bool skipInactivePairs)
         {
             // 自身未参与就不产出任何 pair（对手侧在叶分支里判）。
             if (!IsParticipating(bodyFlags, sortedOrder, leafIndex, participationBits))
@@ -195,6 +221,12 @@ namespace Ember.Collision
                     // 能走到这里说明 n.MaxLeaf > leafIndex，且包围盒相交。
                     // 对手未参与碰撞就不算数（它反正会被窄相丢掉）。
                     if (!IsParticipating(bodyFlags, sortedOrder, n.MaxLeaf, participationBits)) continue;
+                    if (bodyFilters != null
+                        && !NarrowphaseMath.IsCandidateEligible(
+                            bodyFilters[sortedOrder[leafIndex]], bodyFlags[sortedOrder[leafIndex]],
+                            bodyFilters[sortedOrder[n.MaxLeaf]], bodyFlags[sortedOrder[n.MaxLeaf]],
+                            skipInactivePairs, skipStaticPairs))
+                        continue;
                     count++;
                     continue;
                 }
@@ -242,7 +274,34 @@ namespace Ember.Collision
             int outputOffset,
             int outputLimit,
             byte* bodyFlags = null,
-            byte participationBits = 0)
+            byte participationBits = 0) =>
+            // 旧签名转发：无过滤器参数时行为与历史版本完全一致。
+            CollectPairsInto(
+                nodes, root, leafIndex, queryBounds, stack, stackCapacity,
+                sortedOrder, output, outputOffset, outputLimit,
+                bodyFlags, participationBits,
+                null, false, true);
+
+        /// <summary>
+        /// 带成对过滤的候选写入重载。过滤语义与 <see cref="CountHierarchyOverlaps"/>
+        /// 的过滤重载完全同源（同一判定函数），保证计数趟与收集趟的候选集合一致。
+        /// </summary>
+        internal static unsafe TraversalResult CollectPairsInto(
+            BvhNode* nodes,
+            int root,
+            int leafIndex,
+            Aabb* queryBounds,
+            int* stack,
+            int stackCapacity,
+            int* sortedOrder,
+            CandidatePair* output,
+            int outputOffset,
+            int outputLimit,
+            byte* bodyFlags,
+            byte participationBits,
+            CollisionFilter* bodyFilters,
+            bool skipStaticPairs,
+            bool skipInactivePairs)
         {
             // 自身未参与就不产出任何 pair（对手侧在叶分支里判）。
             if (!IsParticipating(bodyFlags, sortedOrder, leafIndex, participationBits))
@@ -264,6 +323,12 @@ namespace Ember.Collision
                 if (n.Right < 0)
                 {
                     if (!IsParticipating(bodyFlags, sortedOrder, n.MaxLeaf, participationBits)) continue;
+                    if (bodyFilters != null
+                        && !NarrowphaseMath.IsCandidateEligible(
+                            bodyFilters[self], bodyFlags[self],
+                            bodyFilters[sortedOrder[n.MaxLeaf]], bodyFlags[sortedOrder[n.MaxLeaf]],
+                            skipInactivePairs, skipStaticPairs))
+                        continue;
                     if (count >= outputLimit)
                         return new TraversalResult(count, true);
 
