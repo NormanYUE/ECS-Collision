@@ -2,6 +2,16 @@
 
 All notable changes to Ember Collision.
 
+## [1.2.2] — 2026-12-16 — Move test build output out of Unity-visible package directories
+
+### Fixed
+
+- **Missing `.meta` warnings in immutable Unity packages**: added `tests/Directory.Build.props` to redirect `.NET` test project `bin` / `obj` outputs to the Unity-ignored `dotnet~/tests/Ember.Collision.Tests/` directory, and excluded `tests/**` from the runtime project so generated test sources are not compiled into the runtime assembly by default globbing; after removing old artifacts, Unity no longer warns about files without `.meta` under `tests/Ember.Collision.Tests/bin` and `obj`.
+
+### Changed
+
+- **Dependency update**: `com.ember.core` 2.3.1 → 2.3.2; `com.ember.ecs` stays at 1.17.0. Runtime behavior, public API and defaults are unchanged.
+
 ## [1.2.1] — 2026-12-16 — Contact index storage optimization
 
 ### Changed
