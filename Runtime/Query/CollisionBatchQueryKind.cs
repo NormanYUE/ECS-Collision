@@ -28,5 +28,16 @@ namespace Ember.Collision
         /// 有符号距离（外正内负），命中条件为 signedDistance &lt;= Radius；按 Distance 升序、等距按 Entity.Index/Version 升序。
         /// </summary>
         ShapeRange = 3,
+
+        /// <summary>
+        /// 3D 球扫掠：半径 radius 的球从 origin 沿 direction（活动平面内归一化）移动 maxDistance，
+        /// 与每个碰撞体求首次接触（初始重叠时 Distance = 0）。宽相复用线段膨胀包围盒
+        /// （各侧扩 radius），窄相由 CollisionCastMath.Cast 精确求解；命中按首次接触距离
+        /// 升序、等距按 Entity.Index/Version 升序，截断语义同其他请求。仅 XYZ 维度有效。
+        /// </summary>
+        SphereCast = 4,
+
+        /// <summary>2D 圆扫掠（XY / XZ 平面），语义同 SphereCast，方向在活动平面内归一化。</summary>
+        CircleCast = 5,
     }
 }

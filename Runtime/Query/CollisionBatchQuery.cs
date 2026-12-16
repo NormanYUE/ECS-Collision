@@ -19,16 +19,17 @@ namespace Ember.Collision
         /// <summary>Nearest / ShapeRange：查询点或球/圆心。</summary>
         public float3 Point;
 
-        /// <summary>Raycast：射线起点。</summary>
+        /// <summary>Raycast：射线起点；SphereCast / CircleCast：扫掠起点（球/圆初始中心）。</summary>
         public float3 Origin;
 
-        /// <summary>Raycast：射线方向（无需归一化；零长度或非有限视为非法参数）。</summary>
+        /// <summary>Raycast：射线方向（无需归一化；零长度或非有限视为非法参数）。
+        /// SphereCast / CircleCast：扫掠方向（投影到活动平面后归一化；投影零长度或非有限视为非法参数）。</summary>
         public float3 Direction;
 
-        /// <summary>Raycast：最大命中距离（世界单位；负值或非有限视为非法参数）。</summary>
+        /// <summary>Raycast：最大命中距离；SphereCast / CircleCast：扫掠行程（世界单位；负值或非有限视为非法参数）。</summary>
         public float MaxDistance;
 
-        /// <summary>ShapeRange：球/圆半径（必须 &gt;= 0 且有限）。</summary>
+        /// <summary>ShapeRange：球/圆半径；SphereCast / CircleCast：扫掠球/圆半径（必须 &gt;= 0 且有限）。</summary>
         public float Radius;
 
         /// <summary>层过滤掩码：要求 <c>CollisionFilter.BelongsTo</c> 与其有交集。</summary>
@@ -101,6 +102,49 @@ namespace Ember.Collision
                 Kind = CollisionBatchQueryKind.ShapeRange,
                 Point = center,
                 Radius = radius,
+                BelongsToMask = belongsToMask,
+                Exclude = exclude,
+                Dimension = dimension,
+            };
+
+        /// <summary>3D 球扫掠请求：半径 <paramref name="radius"/> 的球从 <paramref name="origin"/>
+        /// 沿 <paramref name="direction"/>（内部归一化）移动 <paramref name="maxDistance"/>，
+        /// 与场景碰撞体求首次接触；初始重叠时 Distance = 0。仅 XYZ 维度有效。</summary>
+        public static CollisionBatchQuery SphereCast(
+            float3 origin,
+            float radius,
+            float3 direction,
+            float maxDistance,
+            uint belongsToMask,
+            Entity exclude = default) =>
+            new CollisionBatchQuery
+            {
+                Kind = CollisionBatchQueryKind.SphereCast,
+                Origin = origin,
+                Radius = radius,
+                Direction = direction,
+                MaxDistance = maxDistance,
+                BelongsToMask = belongsToMask,
+                Exclude = exclude,
+                Dimension = CollisionDimension.XYZ,
+            };
+
+        /// <summary>2D 圆扫掠请求（XY / XZ 平面）：语义同 SphereCast，方向在活动平面内归一化。</summary>
+        public static CollisionBatchQuery CircleCast(
+            float3 origin,
+            float radius,
+            float3 direction,
+            float maxDistance,
+            uint belongsToMask,
+            CollisionDimension dimension,
+            Entity exclude = default) =>
+            new CollisionBatchQuery
+            {
+                Kind = CollisionBatchQueryKind.CircleCast,
+                Origin = origin,
+                Radius = radius,
+                Direction = direction,
+                MaxDistance = maxDistance,
                 BelongsToMask = belongsToMask,
                 Exclude = exclude,
                 Dimension = dimension,

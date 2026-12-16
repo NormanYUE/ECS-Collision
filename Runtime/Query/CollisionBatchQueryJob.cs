@@ -278,6 +278,90 @@ namespace Ember.Collision
                     break;
                 }
 
+                case CollisionBatchQueryKind.SphereCast:
+                case CollisionBatchQueryKind.CircleCast:
+                {
+                    // 扫掠方向投影到活动平面后归一化（SphereCast 仅 XYZ、CircleCast 仅 XY/XZ，
+                    // 合法性已由 IsValidQuery 校验，投影长度平方 > 1e-12）。
+                    float3 planeDir;
+                    switch (query.Dimension)
+                    {
+                        case CollisionDimension.XY:
+                            planeDir = new float3(query.Direction.x, query.Direction.y, 0f);
+                            break;
+                        case CollisionDimension.XZ:
+                            planeDir = new float3(query.Direction.x, 0f, query.Direction.z);
+                            break;
+                        default:
+                            planeDir = query.Direction;
+                            break;
+                    }
+                    float lengthSq = math.lengthsq(planeDir);
+                    float3 dir = planeDir * math.rsqrt(lengthSq);
+                    float3 end = query.Origin + dir * query.MaxDistance;
+
+                    // 宽相：线段两端点包围盒各侧膨胀 radius，再按维度撑开无效轴（与 Raycast 同口径）。
+                    float3 margin = new float3(query.Radius);
+                    var sweepBounds = new Aabb(
+                        math.min(query.Origin, end) - margin,
+                        math.max(query.Origin, end) + margin);
+                    sweepBounds = Aabb.InflateInactiveAxis(sweepBounds, query.Dimension);
+
+                    int sp = 0;
+                    stack[sp++] = root;
+                    while (sp > 0)
+                    {
+                        int nodeIndex = stack[--sp];
+                        ref BvhNode node = ref nodes[nodeIndex];
+                        if (!Aabb.Overlaps(node.Bounds, sweepBounds))
+                            continue;
+
+                        if (node.Right < 0)
+                        {
+                            if (node.MaxLeaf < 0)
+                                continue;
+                            int body = order[node.MaxLeaf];
+                            if (!CollisionBatchQueryMath.IsQueryable(
+                                    body, BodyCount, query.BelongsToMask, filters, flags))
+                                continue;
+                            Entity entity = entities[body];
+                            if (CollisionBatchQueryMath.IsExcluded(entity, query.Exclude))
+                                continue;
+                            Collider collider = colliders[body];
+                            BodyPose pose = poses[body];
+                            float distance;
+                            float3 point;
+                            float3 normal;
+                            if (CollisionCastMath.Cast(
+                                    collider, pose, query.Dimension, query.Origin, dir,
+                                    query.MaxDistance, query.Radius,
+                                    vertices, VertexPoolLength,
+                                    out distance, out point, out normal))
+                            {
+                                var hit = new CollisionBatchHit
+                                {
+                                    Entity = entity,
+                                    Distance = distance,
+                                    Position = point,
+                                    Normal = normal,
+                                };
+                                CollisionBatchQueryMath.InsertSorted(
+                                    slice, MaxHitsPerQuery, ref count, ref truncated, hit);
+                            }
+                            continue;
+                        }
+
+                        if (sp + 2 > stackCapacity)
+                        {
+                            overflow = true;
+                            break;
+                        }
+                        stack[sp++] = node.Left;
+                        stack[sp++] = node.Right;
+                    }
+                    break;
+                }
+
                 default:
                     result.Status = CollisionBatchQueryStatus.InvalidParameter;
                     Results[index] = result;

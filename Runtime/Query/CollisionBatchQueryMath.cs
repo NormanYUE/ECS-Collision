@@ -57,9 +57,50 @@ namespace Ember.Collision
                            IsFinite(query.Radius) &&
                            query.Radius >= 0f;
 
+                case CollisionBatchQueryKind.SphereCast:
+                    return IsCastValid(query, twoDimensional: false);
+
+                case CollisionBatchQueryKind.CircleCast:
+                    return IsCastValid(query, twoDimensional: true);
+
                 default:
                     return false;
             }
+        }
+
+        /// <summary>扫掠请求校验：原点/方向有限，半径与行程有限且非负；SphereCast 仅 XYZ、
+        /// CircleCast 仅 XY/XZ；方向投影到活动平面后长度平方须大于 <see cref="DirectionEpsilonSq"/>。
+        /// 归一化在 Job 内完成。</summary>
+        private static bool IsCastValid(in CollisionBatchQuery query, bool twoDimensional)
+        {
+            if (!IsFinite(query.Origin) || !IsFinite(query.Direction) ||
+                !IsFinite(query.Radius) || query.Radius < 0f ||
+                !IsFinite(query.MaxDistance) || query.MaxDistance < 0f)
+                return false;
+
+            if (twoDimensional)
+            {
+                if (query.Dimension != CollisionDimension.XY &&
+                    query.Dimension != CollisionDimension.XZ)
+                    return false;
+            }
+            else if (query.Dimension != CollisionDimension.XYZ)
+                return false;
+
+            float lengthSq;
+            switch (query.Dimension)
+            {
+                case CollisionDimension.XY:
+                    lengthSq = query.Direction.x * query.Direction.x + query.Direction.y * query.Direction.y;
+                    break;
+                case CollisionDimension.XZ:
+                    lengthSq = query.Direction.x * query.Direction.x + query.Direction.z * query.Direction.z;
+                    break;
+                default:
+                    lengthSq = math.lengthsq(query.Direction);
+                    break;
+            }
+            return IsFinite(lengthSq) && lengthSq > DirectionEpsilonSq;
         }
 
         internal static void ValidateBatchArguments(
