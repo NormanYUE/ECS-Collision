@@ -26,7 +26,7 @@ URL 后可以接 `#<tag 或分支名>` 钉版本：接 `#main` 跟生产分支�
 
 ## 拉取依赖包
 
-Collision 1.2.0 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.0。
+Collision 1.2.1 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.1。
 
 本包依赖两个 Ember 包与三个 Unity 注册表包：
 
@@ -39,7 +39,7 @@ Collision 1.2.0 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.0。
 | `com.unity.collections` | Unity 注册表 | 否，自动解析 |
 
 **UPM 不解析传递的 Git 依赖。** 包内 `package.json` 里写的是版本号
-（如 `"com.ember.core": "2.3.0"`），UPM 会拿这个版本号去注册表找——而这些包不在注册表上，
+（如 `"com.ember.core": "2.3.1"`），UPM 会拿这个版本号去注册表找——而这些包不在注册表上，
 于是解析失败。因此两个 Ember 依赖必须在 manifest 里显式声明：
 
 ```json
@@ -366,6 +366,7 @@ finally
 - `Status`：`NotReady`（宽相未发布）、`PublishRejected`（候选预算超限时本帧发布被保护性拒绝——索引已清空、不保留陈旧数据）、`Incomplete`（已发布流形数少于检测数——MaxContacts 截断等**部分发布**，绝不冒充全量）、`ValidEmpty`（就绪且无接触）、`Complete`（完整发布）。
 - `Version`：每次 `Rebuild` 加一，供调用方检测旧代失效。
 - **生命周期**：值类型——单实例持有，每帧需要时 `Rebuild`，用完 `Dispose`（释放 native 容器并标记失效，之后查询安全返回空）；拷贝会共享 native 句柄，勿拷贝长期持有。
+- **性能注意**：在既有按实体查询与跨 `Rebuild` 容量复用基础上，每份流形快照仅保留一份、实体分区只保存下标，压缩重复查表与复制。调用方持有单个索引实例，每帧按需 `Rebuild`，不再使用时 `Dispose` 释放其自有 native 容器；`GetContacts` 输出列表同样由调用方释放。
 
 ```csharp
 using Ember.Collision;

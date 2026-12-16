@@ -2,6 +2,13 @@
 
 All notable changes to Ember Collision.
 
+## [1.2.1] — 2026-12-16 — Contact index storage optimization
+
+### Changed
+
+- **Contact index storage optimization**: building on the existing per-entity queries and capacity reuse across `Rebuild`, each manifold snapshot is retained once and entity partitions store only indices, reducing duplicate lookups and copies; `Rebuild`, `GetContacts`, `GetContactCount`, `IsTouching`, `Status` / `Version` semantics and the `Dispose` release contract are unchanged.
+- **Dependency update**: `com.ember.core` 2.3.0 → 2.3.1; `com.ember.ecs` stays at 1.17.0.
+
 ## [1.2.0] — Shape casts and per-entity contact queries
 
 ### Added

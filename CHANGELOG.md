@@ -2,6 +2,13 @@
 
 All notable changes to Ember Collision.
 
+## [1.2.1] — 2026-12-16 — 接触索引存储优化
+
+### Changed
+
+- **接触索引存储优化**：在既有按实体查询与跨 `Rebuild` 容量复用基础上，每份流形快照仅保留一份、实体分区只保存下标，压缩重复查表与复制；`Rebuild`、`GetContacts`、`GetContactCount`、`IsTouching`、`Status` / `Version` 语义以及 `Dispose` 释放契约不变。
+- **依赖更新**：`com.ember.core` 2.3.0 → 2.3.1；`com.ember.ecs` 保持 1.17.0。
+
 ## [1.2.0] — 形状扫掠与按实体接触查询
 
 ### Added
