@@ -11,6 +11,9 @@
         <EmberFrameworkDir Condition="'$(EmberFrameworkDir)' == ''">$(MSBuildThisFileDirectory)../../Ember.Framework</EmberFrameworkDir>
         <EmberRuntimeDll Condition="'$(EmberRuntimeDll)' == ''">$(MSBuildThisFileDirectory)../../Ember.Package/Runtime/Ember.dll</EmberRuntimeDll>
         <EmberGeneratorDll Condition="'$(EmberGeneratorDll)' == ''">$(MSBuildThisFileDirectory)../../Ember.Package/RoslynAnalyzers/Ember.Generator.dll</EmberGeneratorDll>
+        <!-- 测试工程产物重定向到 dotnet~/tests/（Unity 忽略 dotnet~/），排除在本工程默认通配之外，
+             避免把测试 obj 下的生成 .cs 编进运行时程序集。 -->
+        <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
     </PropertyGroup>
 
     <!-- 工程放在 dotnet~/（Unity 忽略 ~ 结尾目录），源码在仓库根的 Runtime/。

@@ -30,7 +30,7 @@ branch.
 
 ## Getting the dependencies
 
-Collision 1.2.1 depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.3.1.
+Collision 1.2.2 depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.3.2.
 
 This package depends on two Ember packages and three Unity registry packages:
 
@@ -43,7 +43,7 @@ This package depends on two Ember packages and three Unity registry packages:
 | `com.unity.collections` | Unity registry | No, resolved automatically |
 
 **UPM does not resolve transitive Git dependencies.** The package's own `package.json`
-declares version strings (such as `"com.ember.core": "2.3.1"`), and UPM looks those up in
+declares version strings (such as `"com.ember.core": "2.3.2"`), and UPM looks those up in
 the registry — where these packages do not exist — so resolution fails. Both Ember
 dependencies must therefore be declared in your manifest:
 
