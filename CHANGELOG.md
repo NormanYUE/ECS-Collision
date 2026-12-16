@@ -2,7 +2,20 @@
 
 All notable changes to Ember Collision.
 
-[English](CHANGELOG_EN.md)
+## [1.2.0] — 形状扫掠与按实体接触查询
+
+### Added
+
+- **形状扫掠**：批量查询通道新增 `CollisionBatchQuery.SphereCast`（三维）/ `CollisionBatchQuery.CircleCast`（XY / XZ 平面）——半径 `radius` 的球/圆从 `origin` 沿 `direction`（活动平面内归一化）移动 `maxDistance` 行程，与当前帧静态快照（LBVH 与紧凑 body 数组）中的碰撞体求**首次接触**：`Distance` 为中心行程（初始重叠为 0），`Position` 为目标表面接触点，`Normal` 为外法线；命中按首次接触距离升序、等距按 Entity.Index/Version 升序，超出 `maxHitsPerQuery` 置 `Truncated`。宽相用线段端点包围盒各侧膨胀 `radius`（无效轴按维度撑开）保守过滤，窄相由 `CollisionCastMath.Cast` 精确求解（膨胀盒不算命中；斜角擦边 / 端点 / 相切 / 零半径由精确判定处理：重叠 ⇔ 有符号距离 ≤ radius）。`maxDistance = 0` 合法（仅初始重叠命中）；`SphereCast` 仅 XYZ、`CircleCast` 仅 XY / XZ，传其余维度该请求 `InvalidParameter`。
+- **按实体接触查询**：新增可选索引 `CollisionContactIndex`——`Rebuild` 把当帧已发布流形复制进自有 native 容器并建立双向实体索引（不持有 world 指针），`GetContacts(entity, ref NativeList<ContactManifold>)` / `GetContactCount` / `IsTouching` 按实体查询；`Status` 区分 `NotReady`（未发布）、`PublishRejected`（候选预算保护性拒绝帧——索引清空、不保留陈旧数据）、`Incomplete`（已发布数少于检测数——部分发布，不冒充全量）、`ValidEmpty`（就绪无接触）、`Complete`（完整发布）；`Version` 每次重建加一供旧代失效检测；值类型生命周期——单实例持有、用完 `Dispose`，拷贝共享 native 句柄。
+
+### Changed
+
+- **依赖更新**：`com.ember.core` 2.2.0 → 2.3.0；`com.ember.ecs` 保持 1.17.0。
+
+### Notes
+
+- 扫掠与按实体接触查询均读取当帧已发布快照 / 流形，仅在调用帧内有效，勿跨帧缓存；本版本未做性能跑分，不附性能数字。
 
 ## [1.1.0] — 批量空间查询
 

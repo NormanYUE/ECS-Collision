@@ -2,7 +2,20 @@
 
 All notable changes to Ember Collision.
 
-[中文](CHANGELOG.md)
+## [1.2.0] — Shape casts and per-entity contact queries
+
+### Added
+
+- **Shape casts**: batch-query channel gains `CollisionBatchQuery.SphereCast` (3D) / `CollisionBatchQuery.CircleCast` (XY / XZ plane) — a sphere/circle of radius `radius` sweeps from `origin` along `direction` (normalized in the active plane) for `maxDistance` travel, finding the **first contact** against colliders on the current frame's static snapshot: `Distance` is the center travel (initial overlap is 0), `Position` is the target-surface contact point, `Normal` is the outward normal; hits sort by first-contact distance ascending, ties by Entity.Index/Version, `Truncated` set beyond `maxHitsPerQuery`. Broadphase uses the segment-endpoint AABB inflated by `radius` per side (inactive axis expanded by dimension) as a conservative filter; narrowphase solved exactly by `CollisionCastMath.Cast` (inflated box never counts as a hit; diagonal grazing / endpoints / tangency / zero radius handled by the exact predicate: overlap ⇔ signed distance ≤ radius). `maxDistance = 0` is legal (initial-overlap hits only); `SphereCast` is XYZ only, `CircleCast` is XY / XZ only — the other dimension yields `InvalidParameter` for that request.
+- **Per-entity contact queries**: new optional index `CollisionContactIndex` — `Rebuild` copies current-frame published manifolds into own native containers with a bidirectional entity index (no world pointers), `GetContacts(entity, ref NativeList<ContactManifold>)` / `GetContactCount` / `IsTouching` query per entity; `Status` distinguishes `NotReady` (not published), `PublishRejected` (candidate-budget protective-rejection frame — index cleared, no stale data), `Incomplete` (published count below detected count — partial publish, never treat as complete), `ValidEmpty` (ready, no contacts), `Complete` (fully published); `Version` increments per rebuild for stale-generation detection; value-type lifetime — hold a single instance, `Dispose` when done, copies share native handles.
+
+### Changed
+
+- **Dependency update**: `com.ember.core` 2.2.0 → 2.3.0; `com.ember.ecs` stays at 1.17.0.
+
+### Notes
+
+- Casts and per-entity contact queries read the current frame's published snapshot / manifolds, valid only within the calling frame — do not cache across frames; no benchmarks run for this release, no performance figures attached.
 
 ## [1.1.0] — Batch spatial queries
 

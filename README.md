@@ -26,7 +26,7 @@ URL 后可以接 `#<tag 或分支名>` 钉版本：接 `#main` 跟生产分支�
 
 ## 拉取依赖包
 
-Collision 1.1.0 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.2.0。
+Collision 1.2.0 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.0。
 
 本包依赖两个 Ember 包与三个 Unity 注册表包：
 
@@ -39,7 +39,7 @@ Collision 1.1.0 依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.2.0。
 | `com.unity.collections` | Unity 注册表 | 否，自动解析 |
 
 **UPM 不解析传递的 Git 依赖。** 包内 `package.json` 里写的是版本号
-（如 `"com.ember.core": "2.2.0"`），UPM 会拿这个版本号去注册表找——而这些包不在注册表上，
+（如 `"com.ember.core": "2.3.0"`），UPM 会拿这个版本号去注册表找——而这些包不在注册表上，
 于是解析失败。因此两个 Ember 依赖必须在 manifest 里显式声明：
 
 ```json
@@ -316,6 +316,81 @@ finally
 ```
 
 示例每次调用分配 `TempJob` 数组并在 `finally` 中释放；热路径建议在初始化时分配一次 `Allocator.Persistent` 数组长期复用，销毁时统一释放。`TryQueryBatch` 是同步调用，返回时结果已写入，不需要再等待。
+
+### 形状扫掠（SphereCast / CircleCast）
+
+`CollisionBatchQuery.SphereCast`（三维）/ `CollisionBatchQuery.CircleCast`（XY / XZ 平面）描述半径 `radius` 的球/圆从 `origin` 沿 `direction`（活动平面内归一化）移动 `maxDistance` 行程，与当前帧静态快照（LBVH 与紧凑 body 数组，宽相发布后）中的碰撞体求**首次接触**：`Distance` 为中心行程（初始重叠为 0），`Position` 为目标表面接触点，`Normal` 为外法线。仍经 `TryQueryBatch` 提交；命中按首次接触距离升序、等距按 `Entity.Index` / `Version` 升序，超出 `maxHitsPerQuery` 的匹配置 `Truncated`。
+
+- **端点**：`maxDistance = 0` 合法——仅「初始重叠」命中（Distance = 0）；否则扫掠行程为 `[0, maxDistance]`，含端点。
+- **维度**：`SphereCast` 仅 XYZ；`CircleCast` 仅 XY / XZ；传其余维度时该请求 `InvalidParameter`，不影响同批其他请求。
+- **宽相与窄相**：宽相用线段端点包围盒各侧膨胀 `radius`（无效轴按维度撑开）做保守过滤；窄相由 `CollisionCastMath.Cast` 精确求解——膨胀盒不直接算命中，斜角擦边 / 端点 / 相切 / 零半径均由精确判定（重叠 ⇔ 有符号距离 ≤ radius）处理。
+- **过滤**：层掩码 `((BelongsTo & belongsToMask) != 0)`、`exclude` 按完整 Entity（Index + Version）排除、仅启用且活动的碰撞体——与其他批量请求一致。
+- **快照与生命周期**：读取当帧已发布快照，不建树、不改碰撞世界；未发布时返回 false 并置 `QueryNotReady`；结果仅在调用帧内有效，勿跨帧缓存。
+
+```csharp
+using Ember.Collision;
+using Unity.Collections;
+
+var queries = new NativeArray<CollisionBatchQuery>(1, Allocator.TempJob);
+var hits = new NativeArray<CollisionBatchHit>(4, Allocator.TempJob);
+var results = new NativeArray<CollisionBatchResult>(1, Allocator.TempJob);
+try
+{
+    queries[0] = CollisionBatchQuery.SphereCast(
+        origin: sphereCenter,      // 扫掠起点（球初始中心）
+        radius: 0.5f,
+        direction: moveDirection, // 内部归一化（XYZ）
+        maxDistance: 10f,
+        belongsToMask: ~0u);
+
+    if (world.TryQueryBatch(queries, 4, hits, results))
+    {
+        // results[0].Status == Ok；hits[0..Count) 为按首次接触距离排序的命中
+        // hit.Distance = 中心行程（初始重叠为 0）；hit.Position = 目标表面接触点；hit.Normal = 外法线
+    }
+}
+finally
+{
+    queries.Dispose();
+    hits.Dispose();
+    results.Dispose();
+}
+```
+
+### 按实体接触查询（CollisionContactIndex）
+
+`CollisionContactIndex` 是可选的**按实体**接触索引：`Rebuild` 把当帧已发布的流形安全复制进自有 native 容器并建立双向实体索引（不持有 world 原始指针）；默认是零 native 分配的值类型，查询安全返回空。O(n) 建表，单实体查询 O(degree)。
+
+- `GetContacts(Entity, ref NativeList<ContactManifold>)`：把该实体的全部接触流形按原始发布顺序追加到列表（调用方所有；需要替换语义先 `Clear()`）。
+- `GetContactCount(Entity)` / `IsTouching(Entity a, Entity b)`：接触数 / 对称触及判定（完整 Index + Version 相等才匹配）。
+- `Status`：`NotReady`（宽相未发布）、`PublishRejected`（候选预算超限时本帧发布被保护性拒绝——索引已清空、不保留陈旧数据）、`Incomplete`（已发布流形数少于检测数——MaxContacts 截断等**部分发布**，绝不冒充全量）、`ValidEmpty`（就绪且无接触）、`Complete`（完整发布）。
+- `Version`：每次 `Rebuild` 加一，供调用方检测旧代失效。
+- **生命周期**：值类型——单实例持有，每帧需要时 `Rebuild`，用完 `Dispose`（释放 native 容器并标记失效，之后查询安全返回空）；拷贝会共享 native 句柄，勿拷贝长期持有。
+
+```csharp
+using Ember.Collision;
+using Unity.Collections;
+
+var index = new CollisionContactIndex();
+try
+{
+    index.Rebuild(world);   // 每帧需要按实体接触时重建
+    if (index.Status == CollisionContactIndexStatus.Complete ||
+        index.Status == CollisionContactIndexStatus.Incomplete)
+    {
+        var manifolds = new NativeList<ContactManifold>(Allocator.Temp);
+        try
+        {
+            if (index.GetContacts(entity, ref manifolds))
+            {
+                // manifolds：该实体按原始发布顺序的接触流形
+            }
+        }
+        finally { manifolds.Dispose(); }
+    }
+}
+finally { index.Dispose(); }
+```
 
 ### 几何查询与快照
 

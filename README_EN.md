@@ -30,7 +30,7 @@ branch.
 
 ## Getting the dependencies
 
-Collision 1.1.0 depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.2.0.
+Collision 1.2.0 depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.3.0.
 
 This package depends on two Ember packages and three Unity registry packages:
 
@@ -43,7 +43,7 @@ This package depends on two Ember packages and three Unity registry packages:
 | `com.unity.collections` | Unity registry | No, resolved automatically |
 
 **UPM does not resolve transitive Git dependencies.** The package's own `package.json`
-declares version strings (such as `"com.ember.core": "2.2.0"`), and UPM looks those up in
+declares version strings (such as `"com.ember.core": "2.3.0"`), and UPM looks those up in
 the registry — where these packages do not exist — so resolution fails. Both Ember
 dependencies must therefore be declared in your manifest:
 
@@ -336,6 +336,81 @@ finally
 ```
 
 The example allocates `TempJob` arrays per call and disposes them in `finally`; on hot paths, prefer allocating `Allocator.Persistent` arrays once and reusing them, then disposing them on teardown. `TryQueryBatch` is synchronous — results are written when it returns, so there is nothing else to wait for.
+
+### Shape casts (SphereCast / CircleCast)
+
+`CollisionBatchQuery.SphereCast` (3D) / `CollisionBatchQuery.CircleCast` (XY / XZ plane) describe a sphere/circle of radius `radius` sweeping from `origin` along `direction` (normalized in the active plane) for `maxDistance` travel, finding the **first contact** against colliders on the current frame's static snapshot (LBVH and compact body arrays, published after broadphase): `Distance` is the center travel (initial overlap is 0), `Position` is the target-surface contact point, `Normal` is the outward normal. Still submitted via `TryQueryBatch`; hits sort by first-contact distance ascending, ties by `Entity.Index` / `Version` ascending, `Truncated` set when matches exceed `maxHitsPerQuery`.
+
+- **Endpoints**: `maxDistance = 0` is legal — only "initial overlap" hits are returned (Distance = 0); otherwise the sweep travel is `[0, maxDistance]`, endpoints included.
+- **Dimensions**: `SphereCast` is XYZ only; `CircleCast` is XY / XZ only; passing the other dimension makes that request `InvalidParameter` without affecting the rest of the batch.
+- **Broadphase / narrowphase**: the broadphase conservatively filters with the segment-endpoint AABB inflated by `radius` per side (inactive axis expanded by dimension); the narrowphase is solved exactly by `CollisionCastMath.Cast` — an inflated box never counts as a hit; diagonal grazing, endpoints, tangency, and zero radius are all handled by the exact predicate (overlap ⇔ signed distance ≤ radius).
+- **Filters**: layer mask `((BelongsTo & belongsToMask) != 0)`, `exclude` compares the full Entity (Index + Version), only enabled and active colliders considered — same as other batch requests.
+- **Snapshot & lifetime**: reads the current frame's published snapshot, does not build a tree, does not modify the collision world; returns false and marks `QueryNotReady` when not published; results are valid only within the calling frame — do not cache across frames.
+
+```csharp
+using Ember.Collision;
+using Unity.Collections;
+
+var queries = new NativeArray<CollisionBatchQuery>(1, Allocator.TempJob);
+var hits = new NativeArray<CollisionBatchHit>(4, Allocator.TempJob);
+var results = new NativeArray<CollisionBatchResult>(1, Allocator.TempJob);
+try
+{
+    queries[0] = CollisionBatchQuery.SphereCast(
+        origin: sphereCenter,      // sweep start (initial sphere center)
+        radius: 0.5f,
+        direction: moveDirection, // normalized internally (XYZ)
+        maxDistance: 10f,
+        belongsToMask: ~0u);
+
+    if (world.TryQueryBatch(queries, 4, hits, results))
+    {
+        // results[0].Status == Ok; hits[0..Count) sorted by first-contact distance
+        // hit.Distance = center travel (0 for initial overlap); hit.Position = target-surface contact point; hit.Normal = outward normal
+    }
+}
+finally
+{
+    queries.Dispose();
+    hits.Dispose();
+    results.Dispose();
+}
+```
+
+### Per-entity contact queries (CollisionContactIndex)
+
+`CollisionContactIndex` is an optional **per-entity** contact index: `Rebuild` safely copies the current frame's published manifolds into its own native containers and builds a bidirectional entity index (never holds world raw pointers); by default it is a value type with zero native allocations and queries safely return empty. O(n) build, O(degree) per entity.
+
+- `GetContacts(Entity, ref NativeList<ContactManifold>)`: appends all contact manifolds for that entity in original publish order (caller-owned list; `Clear()` first for replace semantics).
+- `GetContactCount(Entity)` / `IsTouching(Entity a, Entity b)`: contact count / symmetric touching test (full Index + Version match, either orientation).
+- `Status`: `NotReady` (broadphase not published), `PublishRejected` (this frame's publish protectively rejected — candidate budget exceeded; index cleared, no stale data), `Incomplete` (published manifold count below detected count — partial publish such as MaxContacts truncation; never treat as complete), `ValidEmpty` (ready, no contacts), `Complete` (fully published).
+- `Version`: increments per `Rebuild` — lets callers detect stale generations.
+- **Lifetime**: value type — hold a single instance, `Rebuild` each frame it is needed, `Dispose` when done (releases native containers and invalidates; later queries safely return empty); copies share native handles — do not copy and hold long-term.
+
+```csharp
+using Ember.Collision;
+using Unity.Collections;
+
+var index = new CollisionContactIndex();
+try
+{
+    index.Rebuild(world);   // rebuild each frame when per-entity contacts are needed
+    if (index.Status == CollisionContactIndexStatus.Complete ||
+        index.Status == CollisionContactIndexStatus.Incomplete)
+    {
+        var manifolds = new NativeList<ContactManifold>(Allocator.Temp);
+        try
+        {
+            if (index.GetContacts(entity, ref manifolds))
+            {
+                // manifolds: contact manifolds for this entity in original publish order
+            }
+        }
+        finally { manifolds.Dispose(); }
+    }
+}
+finally { index.Dispose(); }
+```
 
 ### Geometry queries and snapshot
 
